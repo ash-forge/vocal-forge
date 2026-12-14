@@ -3,7 +3,7 @@
 #
 # Vocal Forge Windows x64 1-Line Installer (WPF Desktop Studio + CLI + Headless OpenAI TTS Server)
 # Usage:
-#   irm https://raw.githubusercontent.com/ssfdre38/vocal-forge/main/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/ash-forge/vocal-forge/main/scripts/install.ps1 | iex
 
 param(
   [string]$Version = "latest",
@@ -15,7 +15,7 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-$Repo = "ssfdre38/vocal-forge"
+$Repo = "ash-forge/vocal-forge"
 $StartMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs\Vocal Forge"
 
 function Remove-FromUserPath([string]$Dir) {

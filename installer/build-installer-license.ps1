@@ -40,7 +40,7 @@ voice checkpoints (.vfckpt / .safetensors) produced by Vocal Forge belong
 100% to you under whatever license you choose - even under GNU AGPLv3.
 
 Commercial & Resell Licensing: ssfdre38@gmail.com
-Official Repository          : https://github.com/ssfdre38/vocal-forge
+Official Repository          : https://github.com/ash-forge/vocal-forge
 
 ============================================================
 SECTION 1 - COMMERCIAL LICENSE (COMMERCIAL_LICENSE.md)

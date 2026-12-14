@@ -4,11 +4,11 @@
 #
 # Vocal Forge Linux x64 Installer (CLI + Headless Web Studio + OpenAI /v1/audio/speech Server)
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/ssfdre38/vocal-forge/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ash-forge/vocal-forge/main/scripts/install.sh | bash
 
 set -euo pipefail
 
-REPO="ssfdre38/vocal-forge"
+REPO="ash-forge/vocal-forge"
 VERSION="${VOCALFORGE_VERSION:-latest}"
 SYSTEM_INSTALL=0
 UNINSTALL=0

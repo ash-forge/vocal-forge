@@ -8,7 +8,7 @@
 
 Build, train, audition, and package **brand-new portable voice models (`.safetensors` & native GGUF v3)** from your own recordings — 100% natively in `.NET 10` with **zero external NuGet dependencies**.
 
-Sibling creation studio alongside [`diffusion-forge`](https://github.com/ssfdre38/diffusion-forge) (from-scratch image models), [`lora-forge`](https://github.com/ssfdre38/lora-forge) (LoRA adapters), and `model-studio-ide` (LLMs) — dedicated strictly to **voice model creation** (while separate runtime engines such as `haven-server-cs` / `haven-voice` serve the finished models).
+Sibling creation studio alongside [`diffusion-forge`](https://github.com/ash-forge/diffusion-forge) (from-scratch image models), [`lora-forge`](https://github.com/ash-forge/lora-forge) (LoRA adapters), and `model-studio-ide` (LLMs) — dedicated strictly to **voice model creation** (while separate runtime engines such as `haven-server-cs` / `haven-voice` serve the finished models).
 
 ## The 5-Step From-Scratch Voice Model Workflow
 
