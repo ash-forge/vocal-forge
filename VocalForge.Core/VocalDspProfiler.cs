@@ -1002,8 +1002,9 @@ public static class VocalDspProfiler
     }
 
     /// <summary>
-    /// Generates a deterministic 2-speaker formant-synthesized 24 kHz WAV + .txt demo corpus
-    /// so users can test the complete Foundry -> Native SIMD Flow Trainer -> Voice Synth pipeline in seconds.
+    /// Generates a deterministic 2-speaker articulated English 24 kHz WAV + .txt demo corpus
+    /// using the clean-room Klatt formant speech synthesizer (ash &amp; daniel) so users can test
+    /// the complete Foundry -> Native SIMD Flow Trainer -> Voice Synth pipeline with real speech acoustics.
     /// </summary>
     public static (string RawDir, int ClipCount, string[] Speakers) GenerateSyntheticDemoCorpus(string rawDir)
     {
@@ -1013,70 +1014,41 @@ public static class VocalDspProfiler
         Directory.CreateDirectory(ashDir);
         Directory.CreateDirectory(danielDir);
 
-        (string Dir, string FileStem, float BaseF0, float FormantMul, string Text)[] clips =
+        (string Dir, string FileStem, float BaseF0, float FormantSt, string Text)[] clips =
         [
-            (ashDir, "ash_01", 238f, 1.14f, "Hello Daniel, Haven Vocal Forge is online at 24kHz!"),
-            (ashDir, "ash_02", 248f, 1.16f, "Sovereign voice synthesis runs natively on zero NuGet dot net ten."),
-            (ashDir, "ash_03", 230f, 1.12f, "Rectified flow timbre matching preserves natural pitch and harmonic clarity."),
-            (danielDir, "daniel_01", 132f, 0.88f, "Welcome to Barrer Software Vocal Forge desktop and web studio."),
-            (danielDir, "daniel_02", 126f, 0.86f, "Dataset foundry slices clean twenty four kilohertz audio into shards."),
-            (danielDir, "daniel_03", 138f, 0.90f, "Custom singing timbre adapters export cleanly to SafeTensors weights.")
+            (ashDir, "ash_01", 228f, 1.2f, "Hello Daniel, Haven Vocal Forge is online at 24kHz!"),
+            (ashDir, "ash_02", 234f, 1.4f, "Sovereign voice synthesis runs natively on dot net ten."),
+            (ashDir, "ash_03", 224f, 1.0f, "Rectified flow timbre matching preserves natural pitch and clarity."),
+            (danielDir, "daniel_01", 128f, -1.0f, "Welcome to Barrer Software Vocal Forge desktop and web studio."),
+            (danielDir, "daniel_02", 124f, -1.2f, "Dataset foundry slices clean twenty four kilohertz audio into shards."),
+            (danielDir, "daniel_03", 132f, -0.8f, "Custom singing timbre adapters export cleanly to SafeTensors weights.")
         ];
 
         const int sr = 24000;
+        int pad = (int)(sr * 0.14);
+
         foreach (var c in clips)
         {
             var (_, ids) = CleanRoomG2p.Encode(c.Text);
-            int totalSamples = (int)(sr * Math.Clamp(1.6 + ids.Length * 0.025, 1.6, 3.2));
-            float[] buf = new float[totalSamples];
-            double phase = 0.0;
+            var (speech, _, _) = CleanRoomFormantSynth.Synthesize(
+                ids,
+                baseF0Hz: c.BaseF0,
+                speed: 1.0f,
+                pitchShiftSemitones: 0f,
+                formantShiftSemitones: c.FormantSt,
+                vibratoDepthSemitones: 0.06f,
+                applyMastering: true,
+                sampleRate: sr);
+
+            // Pad with subtle quiet room-tone margins so VAD slicer & SNR estimator see true speech/silence contrast
             var rng = new Random(c.FileStem.GetHashCode(StringComparison.Ordinal));
+            float[] padded = new float[speech.Length + 2 * pad];
+            for (int i = 0; i < padded.Length; i++)
+                padded[i] = (float)((rng.NextDouble() * 2.0 - 1.0) * 0.0012);
+            for (int i = 0; i < speech.Length; i++)
+                padded[pad + i] += speech[i];
 
-            // Add 140 ms quiet room-tone margins so VAD slicer & SNR estimator see real speech/silence contrast
-            int pad = (int)(sr * 0.14);
-            int speechLen = Math.Max(1, totalSamples - 2 * pad);
-
-            for (int i = 0; i < totalSamples; i++)
-            {
-                float roomNoise = (float)((rng.NextDouble() * 2.0 - 1.0) * 0.0018);
-                if (i < pad || i >= totalSamples - pad)
-                {
-                    buf[i] = roomNoise;
-                    continue;
-                }
-
-                double u = (double)(i - pad) / speechLen;
-                int tokIdx = Math.Clamp((int)(u * ids.Length), 0, ids.Length - 1);
-                int tok = ids[tokIdx];
-
-                // Distinct vowel/consonant formant triplets modulated per token
-                double f1 = (380 + (tok % 7) * 65) * c.FormantMul;
-                double f2 = (1150 + (tok % 5) * 260) * c.FormantMul;
-                double f3 = (2550 + (tok % 4) * 180) * c.FormantMul;
-
-                double env = Math.Sin(Math.PI * u);
-                double syllableMod = 0.55 + 0.45 * Math.Sin(u * Math.PI * Math.Max(4, ids.Length / 4.0));
-                double f0 = c.BaseF0 * (1.0 + 0.09 * Math.Sin(Math.PI * u) - 0.06 * u + 0.012 * Math.Sin(2.0 * Math.PI * 5.2 * i / sr));
-                phase += 2.0 * Math.PI * f0 / sr;
-                if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI;
-
-                double sig = 0.0;
-                int maxH = Math.Min(26, (int)(sr * 0.42 / f0));
-                for (int h = 1; h <= maxH; h++)
-                {
-                    double hf = f0 * h;
-                    double w1 = Math.Exp(-Math.Pow((hf - f1) / 140.0, 2));
-                    double w2 = 0.72 * Math.Exp(-Math.Pow((hf - f2) / 210.0, 2));
-                    double w3 = 0.38 * Math.Exp(-Math.Pow((hf - f3) / 280.0, 2));
-                    double amp = (0.14 / Math.Sqrt(h) + w1 + w2 + w3) / (1.0 + 0.06 * h);
-                    sig += amp * Math.Sin(phase * h);
-                }
-
-                buf[i] = (float)(sig * env * syllableMod * 0.22) + roomNoise;
-            }
-
-            float[] mastered = ApplyBroadcastMastering(buf, sr, 70f, -19.0f);
-            NativeWavCodec.WriteWavPcm16(Path.Combine(c.Dir, c.FileStem + ".wav"), mastered, sr);
+            NativeWavCodec.WriteWavPcm16(Path.Combine(c.Dir, c.FileStem + ".wav"), padded, sr);
             File.WriteAllText(Path.Combine(c.Dir, c.FileStem + ".txt"), c.Text);
         }
 
@@ -1084,9 +1056,10 @@ public static class VocalDspProfiler
     }
 
     /// <summary>
-    /// Clean-room Harmonic-Plus-Noise (HNM) Vocoder: synthesizes phase-continuous harmonic partials
-    /// driven by the F0 pitch contour and shaped by the target mel spectral envelope, with independent
-    /// pitch transposition, vocal-tract formant shifting, sinusoidal vibrato, and optional broadcast mastering.
+    /// Clean-room Harmonic-Plus-Noise (HNM) Vocoder: synthesizes phase-dispersed harmonic partials
+    /// driven by the F0 pitch contour and shaped by the target mel spectral envelope, with per-frame
+    /// RMS energy matching, voiced high-pass breath/aspiration crossover (eliminating low-band comb
+    /// warbling), independent pitch transposition, vocal-tract formant shifting, and broadcast mastering.
     /// </summary>
     public static float[] SynthesizeHarmonicPlusNoise(
         float[][] logMel,
@@ -1111,12 +1084,17 @@ public static class VocalDspProfiler
         int signalLen = noiseTrack.Length;
         float[] harmonicTrack = new float[signalLen];
 
+        // Deterministic minimum-phase-like dispersion offsets prevent buzzsaw peak stacking
+        double[] harmPhaseOffset = new double[49];
+        var phRng = new Random(4099);
+        for (int h = 1; h < harmPhaseOffset.Length; h++)
+            harmPhaseOffset[h] = h <= 3 ? 0.0 : (phRng.NextDouble() * 2.0 - 1.0) * Math.Min(Math.PI, (h - 2) * 0.22);
+
         double pitchMul = Math.Pow(2.0, pitchShiftSemitones / 12.0);
-        // Formant shift scales the vocal-tract spectral envelope lookup independently of F0
         double invFormantMul = Math.Pow(2.0, -Math.Clamp(formantShiftSemitones, -8f, 8f) / 12.0);
         double vibDepth = Math.Clamp(vibratoDepthSemitones, 0f, 2.0f);
         double vibRate = Math.Clamp(vibratoRateHz, 1.0f, 12.0f);
-        double nyquist = sampleRate * 0.48;
+        double nyquist = sampleRate * 0.46;
         double binPerHz = (double)fftSize / sampleRate;
         double phase = 0.0;
 
@@ -1127,7 +1105,7 @@ public static class VocalDspProfiler
             int f1Idx = Math.Min(numFrames - 1, f0Idx + 1);
             double frac = framePos - f0Idx;
 
-            double curF0 = 175.0;
+            double curF0 = 165.0;
             double vWeight = 0.65;
             if (f0Hz != null && f0Hz.Length > 0)
             {
@@ -1152,8 +1130,8 @@ public static class VocalDspProfiler
             phase += 2.0 * Math.PI * shiftedF0 / sampleRate;
             if (phase > 2.0 * Math.PI) phase -= 2.0 * Math.PI;
 
-            // Sum harmonic partials weighted by formant-warped linear spectral envelope
-            int maxHarm = Math.Min(36, (int)(nyquist / shiftedF0));
+            // Sum harmonic partials weighted directly by formant-warped linear spectral envelope
+            int maxHarm = Math.Min(48, (int)(nyquist / shiftedF0));
             double sum = 0.0;
             var mag0 = targetMag[f0Idx];
             var mag1 = targetMag[f1Idx];
@@ -1167,29 +1145,53 @@ public static class VocalDspProfiler
                 double bf = binF - b0;
                 double m0 = mag0[b0] + (mag0[b1] - mag0[b0]) * bf;
                 double m1 = mag1[b0] + (mag1[b1] - mag1[b0]) * bf;
-                double amp = (m0 + (m1 - m0) * frac) / Math.Sqrt(h);
-                sum += amp * Math.Sin(phase * h);
+                double envAmp = m0 + (m1 - m0) * frac;
+                // Gentle natural high-frequency damping keeps voice warm instead of metallic
+                double amp = envAmp / (1.0 + 0.025 * (h - 1));
+                sum += amp * Math.Sin(phase * h + harmPhaseOffset[h]);
             }
 
             harmonicTrack[s] = (float)(sum * vWeight);
         }
 
-        // Normalize harmonic track relative to noise track RMS, then crossfade cleanly by voicing mask
-        float hRms = ScalarMath.Rms(harmonicTrack);
-        float nRms = ScalarMath.Rms(noiseTrack);
-        float hGain = hRms > 1e-6f && nRms > 1e-6f ? nRms / hRms : 0f;
+        // Per-frame RMS gain matching (smoothly tracks speech loudness envelope without pumping silence)
+        float[] frameGain = new float[numFrames];
+        for (int f = 0; f < numFrames; f++)
+        {
+            int start = f * hopLength;
+            int len = Math.Min(fftSize, signalLen - start);
+            if (len <= 0) continue;
+            float nRms = ScalarMath.Rms(noiseTrack.AsSpan(start, len));
+            float hRms = ScalarMath.Rms(harmonicTrack.AsSpan(start, len));
+            frameGain[f] = hRms > 1e-6f && nRms > 1e-6f ? Math.Clamp(nRms / hRms, 0f, 16f) : 0f;
+        }
+        // Smooth per-frame gain with 3-tap kernel to avoid zipper noise
+        float[] smoothGain = (float[])frameGain.Clone();
+        for (int f = 1; f < numFrames - 1; f++)
+            smoothGain[f] = 0.25f * frameGain[f - 1] + 0.50f * frameGain[f] + 0.25f * frameGain[f + 1];
 
+        // Blend harmonic track with high-pass-filtered noise on voiced frames (keeps breathiness, kills comb warble)
         float[] mixed = new float[signalLen];
+        float prevNoise = 0f;
         for (int s = 0; s < signalLen; s++)
         {
-            int fIdx = Math.Clamp(s / hopLength, 0, numFrames - 1);
+            double fp = (double)s / hopLength;
+            int f0 = Math.Clamp((int)fp, 0, numFrames - 1);
+            int f1 = Math.Min(numFrames - 1, f0 + 1);
+            float frac = (float)(fp - f0);
+
+            float g = smoothGain[f0] + (smoothGain[f1] - smoothGain[f0]) * frac;
             float v = voicedMask != null && voicedMask.Length > 0
-                ? Math.Clamp(voicedMask[Math.Min(fIdx, voicedMask.Length - 1)], 0f, 1f)
+                ? Math.Clamp(voicedMask[Math.Min(f0, voicedMask.Length - 1)], 0f, 1f)
                 : 0.65f;
-            float harm = harmonicTrack[s] * hGain;
-            float mixHarm = 0.85f * v;
-            float mixNoise = 1f - 0.78f * v;
-            mixed[s] = harm * mixHarm + noiseTrack[s] * mixNoise;
+
+            float nFull = noiseTrack[s];
+            float nHigh = nFull - 0.82f * prevNoise; // ~2.2 kHz high-pass breath/sibilance component
+            prevNoise = nFull;
+
+            float harm = harmonicTrack[s] * g;
+            float noisePart = v > 0.35f ? nHigh * 0.55f + nFull * (1f - v) * 0.45f : nFull;
+            mixed[s] = harm * (0.90f * v) + noisePart * (1f - 0.55f * v);
         }
 
         return applyMastering

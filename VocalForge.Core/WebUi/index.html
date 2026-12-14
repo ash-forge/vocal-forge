@@ -375,10 +375,11 @@
       <div class="row" style="margin-bottom:12px;">
         <div class="field"><label>Checkpoint (.vfckpt)</label><select id="sy-ckpt"><option value="">Auto / Default Model</option></select></div>
         <div class="field"><label>Speaker Voice</label><input id="sy-spk" value="default" list="sy-spk-list" /><datalist id="sy-spk-list"><option value="default"></option></datalist></div>
-        <div class="field"><label>Vocoder</label>
+        <div class="field"><label>Synthesis Engine / Vocoder</label>
           <select id="sy-voc">
-            <option value="HarmonicPlusNoise">Harmonic-Plus-Noise (Pitch &amp; Formant)</option>
-            <option value="FastGriffinLim">Fast Griffin-Lim (Momentum 0.99)</option>
+            <option value="ArticulatoryHybrid">Articulatory Speech + Speaker Timbre (Intelligible CPU Default)</option>
+            <option value="HarmonicPlusNoise">Neural Flow ODE → Harmonic-Plus-Noise Vocoder</option>
+            <option value="FastGriffinLim">Neural Flow ODE → Fast Griffin-Lim Vocoder</option>
           </select>
         </div>
       </div>

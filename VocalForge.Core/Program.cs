@@ -250,7 +250,12 @@ Commands:
             else if (args[i] == "--vocoder")
             {
                 string v = args[++i].ToLowerInvariant();
-                opts.Vocoder = v is "gl" or "griffin-lim" or "fastgriffinlim" ? VocoderMode.FastGriffinLim : VocoderMode.HarmonicPlusNoise;
+                opts.Vocoder = v switch
+                {
+                    "gl" or "griffin-lim" or "fastgriffinlim" => VocoderMode.FastGriffinLim,
+                    "hnm" or "harmonic" or "harmonicplusnoise" => VocoderMode.HarmonicPlusNoise,
+                    _ => VocoderMode.ArticulatoryHybrid
+                };
             }
         }
 

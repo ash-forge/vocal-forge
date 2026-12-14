@@ -624,7 +624,7 @@ public sealed class NativeVocalTrainer
             Frames = Math.Clamp(first.Mel.Length, 48, 128),
             OdeSteps = 12,
             GriffinLimIterations = 16,
-            Vocoder = VocoderMode.HarmonicPlusNoise
+            Vocoder = VocoderMode.ArticulatoryHybrid
         };
         var (synthWav, _, _, _) = SynthesizeFromTokens(first.RawTokens, synthOpts);
         string previewPath = Path.Combine(outputDir, "preview_synth.wav");
@@ -846,6 +846,31 @@ public sealed class NativeVocalTrainer
                 refProf = VocalDspProfiler.ExtractSpeakerReference(refWav, opts.ReferenceWavPath);
             }
             catch { /* keep going without ref profile if file unreadable */ }
+        }
+
+        // Articulatory Hybrid mode: clean-room Klatt formant speech conditioned on learned speaker F0 + optional reference timbre
+        if (opts.Vocoder == VocoderMode.ArticulatoryHybrid)
+        {
+            float spkF0 = opts.TargetF0Hz > 50f
+                ? opts.TargetF0Hz
+                : (refProf is { MedianF0Hz: > 50f } ? refProf.MedianF0Hz : GetSpeakerMedianF0(opts.SpeakerId));
+
+            var (artAudio, artMel, artF0) = CleanRoomFormantSynth.Synthesize(
+                tokenIds,
+                baseF0Hz: spkF0,
+                speed: opts.Speed,
+                pitchShiftSemitones: opts.PitchShiftSemitones,
+                formantShiftSemitones: opts.FormantShiftSemitones,
+                vibratoDepthSemitones: opts.VibratoDepthSemitones,
+                vibratoRateHz: opts.VibratoRateHz,
+                melodyScore: opts.MelodyScore,
+                referenceTimbre: refProf,
+                referenceBlend: opts.ReferenceTimbreBlend,
+                applyMastering: opts.ApplyMastering,
+                sampleRate: 24000);
+
+            float[] artVoiced = artF0.Select(hz => hz > 40f ? 1f : 0f).ToArray();
+            return (artAudio, artMel, artF0, artVoiced);
         }
 
         float[]? melodyF0 = VocalDspProfiler.ParseMelodyContour(opts.MelodyScore, numFrames);

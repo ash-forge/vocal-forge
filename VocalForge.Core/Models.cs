@@ -12,8 +12,9 @@ public enum VocalModelArchitecture
 
 public enum VocoderMode
 {
-    FastGriffinLim,
-    HarmonicPlusNoise
+    ArticulatoryHybrid,
+    HarmonicPlusNoise,
+    FastGriffinLim
 }
 
 public sealed record WavAudioData(
@@ -194,7 +195,7 @@ public sealed class VocalSynthOptions
     public float ReferenceTimbreBlend { get; set; } = 0.55f;
     public int OdeSteps { get; set; } = 14;
     public int GriffinLimIterations { get; set; } = 28;
-    public VocoderMode Vocoder { get; set; } = VocoderMode.HarmonicPlusNoise;
+    public VocoderMode Vocoder { get; set; } = VocoderMode.ArticulatoryHybrid;
     public int Seed { get; set; } = 777;
 }
 

@@ -32,6 +32,7 @@ public static class TestRunner
             RunTest("NativeFlowTrainerLegacyV1AndV2BackwardCompatibility", () => TestLegacyV1Compatibility(tempRoot));
             RunTest("CheckpointInspectorVfCkptAndSafeTensors", () => TestCheckpointInspector(tempRoot));
             RunTest("BroadcastMasteringMelodyParserAndVoiceConversion", () => TestMasteringMelodyAndVoiceConversion(tempRoot));
+            RunTest("CleanRoomFormantArticulationAndPhonemeDistinction", TestCleanRoomFormantArticulation);
             RunTest("SyntheticDemoCorpusAndReferenceTimbreSynth", () => TestSyntheticDemoCorpusAndReferenceSynth(tempRoot));
             RunTest("VocalBlueprintPresetsProjectAndKernelEmit", () => TestBlueprintAndKernel(tempRoot));
             RunTest("EmbeddedApiServerStudioEndpointsAndUploadAudit", () => TestApiServerStudioAsync(tempRoot).GetAwaiter().GetResult());
@@ -506,6 +507,27 @@ public static class TestRunner
             refWav);
         Assert(conv.Audio.Length > sr * 0.7 && conv.OutputMedianF0Hz > conv.SourceMedianF0Hz * 1.20f,
             $"Voice conversion pitch shift too small: {conv.SourceMedianF0Hz:F1} -> {conv.OutputMedianF0Hz:F1}");
+    }
+
+    private static void TestCleanRoomFormantArticulation()
+    {
+        // Verify /S/ fricative has dramatically higher spectral centroid than /UW/ vowel ("ss" vs "oo")
+        var (_, sToks) = CleanRoomG2p.Encode("sss");
+        var (_, uToks) = CleanRoomG2p.Encode("too");
+        var (sAudio, _, _) = CleanRoomFormantSynth.Synthesize(sToks, baseF0Hz: 165f);
+        var (uAudio, _, _) = CleanRoomFormantSynth.Synthesize(uToks, baseF0Hz: 165f);
+        var sProf = VocalDspProfiler.Analyze(new WavAudioData(24000, 1, 16, 1, sAudio));
+        var uProf = VocalDspProfiler.Analyze(new WavAudioData(24000, 1, 16, 1, uAudio));
+        Assert(sProf.SpectralCentroidHz > uProf.SpectralCentroidHz + 900f,
+            $"Expected /S/ centroid ({sProf.SpectralCentroidHz:F0}Hz) >> /UW/ centroid ({uProf.SpectralCentroidHz:F0}Hz)");
+
+        // Verify full sentence articulation has realistic F0, voiced/unvoiced contrast & zero clipping
+        var (_, sentToks) = CleanRoomG2p.Encode("Hello Daniel, Haven Vocal Forge is online at 24kHz!");
+        var (sentAudio, sentMel, sentF0) = CleanRoomFormantSynth.Synthesize(sentToks, baseF0Hz: 165f);
+        var sentProf = VocalDspProfiler.Analyze(new WavAudioData(24000, 1, 16, 1, sentAudio));
+        Assert(sentAudio.Length > 24000 && sentMel.Length > 80 && sentProf.ClippedSamples == 0, "Sentence articulatory synth invalid");
+        Assert(sentProf.MedianF0Hz is > 125f and < 210f && sentProf.VoicedRatio is > 0.25f and < 0.95f,
+            $"Unexpected sentence prosody: F0={sentProf.MedianF0Hz:F1}Hz voiced={sentProf.VoicedRatio:P0}");
     }
 
     private static void TestSyntheticDemoCorpusAndReferenceSynth(string tempRoot)

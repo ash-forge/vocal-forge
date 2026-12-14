@@ -894,10 +894,11 @@
                                         <TextBox x:Name="SynthSpeakerBox" Text="default" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="4">
-                                        <TextBlock Text="Vocoder" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <TextBlock Text="Synthesis Engine / Vocoder" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
                                         <ComboBox x:Name="SynthVocoderCombo" SelectedIndex="0">
-                                            <ComboBoxItem Content="Harmonic-Plus-Noise (Pitch-Controllable)" Tag="HarmonicPlusNoise" />
-                                            <ComboBoxItem Content="Fast Griffin-Lim (Momentum 0.99)" Tag="FastGriffinLim" />
+                                            <ComboBoxItem Content="Articulatory Speech + Speaker Timbre (Default)" Tag="ArticulatoryHybrid" />
+                                            <ComboBoxItem Content="Neural Flow → Harmonic-Plus-Noise" Tag="HarmonicPlusNoise" />
+                                            <ComboBoxItem Content="Neural Flow → Fast Griffin-Lim" Tag="FastGriffinLim" />
                                         </ComboBox>
                                     </StackPanel>
                                 </Grid>

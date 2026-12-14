@@ -1003,10 +1003,12 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
 
     private VocalSynthOptions ParseSynthOptions(JsonElement root)
     {
-        string vocStr = GetStr(root, "vocoder") ?? "HarmonicPlusNoise";
+        string vocStr = GetStr(root, "vocoder") ?? "ArticulatoryHybrid";
         var voc = vocStr.Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase) || vocStr.Equals("griffin_lim", StringComparison.OrdinalIgnoreCase)
             ? VocoderMode.FastGriffinLim
-            : VocoderMode.HarmonicPlusNoise;
+            : (vocStr.Equals("HarmonicPlusNoise", StringComparison.OrdinalIgnoreCase) || vocStr.Equals("hnm", StringComparison.OrdinalIgnoreCase)
+                ? VocoderMode.HarmonicPlusNoise
+                : VocoderMode.ArticulatoryHybrid);
 
         return new VocalSynthOptions
         {

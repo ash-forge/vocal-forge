@@ -1111,7 +1111,7 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
 
         string ckpt = SynthCkptBox.Text.Trim();
-        string vocTag = (SynthVocoderCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "HarmonicPlusNoise";
+        string vocTag = (SynthVocoderCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "ArticulatoryHybrid";
         var opts = new VocalSynthOptions
         {
             SpeakerId = string.IsNullOrWhiteSpace(SynthSpeakerBox.Text) ? "default" : SynthSpeakerBox.Text.Trim(),
@@ -1125,7 +1125,9 @@ public partial class MainWindow : Window
             ReferenceWavPath = string.IsNullOrWhiteSpace(SynthRefBox.Text) ? null : SynthRefBox.Text.Trim(),
             OdeSteps = int.TryParse(SynthOdeBox.Text, out int ode) ? Math.Clamp(ode, 4, 48) : 14,
             TargetF0Hz = float.TryParse(SynthF0Box.Text, CultureInfo.InvariantCulture, out float f0) ? Math.Clamp(f0, 0f, 600f) : 0f,
-            Vocoder = vocTag.Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase) ? VocoderMode.FastGriffinLim : VocoderMode.HarmonicPlusNoise
+            Vocoder = vocTag.Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase)
+                ? VocoderMode.FastGriffinLim
+                : (vocTag.Equals("HarmonicPlusNoise", StringComparison.OrdinalIgnoreCase) ? VocoderMode.HarmonicPlusNoise : VocoderMode.ArticulatoryHybrid)
         };
 
         BtnSynthPlay.IsEnabled = false;
