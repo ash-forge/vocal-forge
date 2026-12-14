@@ -1,0 +1,13 @@
+bin/
+obj/
+.vs/
+*.user
+*.suo
+*.db
+publish/
+dist/
+output/
+staging/
+demo_voice_run/
+recordings/
+kernel_out/

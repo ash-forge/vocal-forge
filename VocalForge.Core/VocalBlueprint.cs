@@ -1,0 +1,445 @@
+// Copyright (C) 2026 Daniel Elliott / Barrer Software. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial
+
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+
+namespace VocalForge.Core;
+
+/// <summary>
+/// Architecture presets, VRAM/GFLOPs capacity planner, project persistence (.vfproj.json),
+/// and single-file production CUDA / Google Cloud TPU (torch_xla) Flow-Matching DiT training kernel emitter.
+/// </summary>
+public static class VocalBlueprint
+{
+    public static VocalBlueprintConfig CreatePreset(VocalModelArchitecture arch) => arch switch
+    {
+        VocalModelArchitecture.TinyFlow => new VocalBlueprintConfig
+        {
+            ProjectName = "tiny-flow-cpu",
+            Architecture = VocalModelArchitecture.TinyFlow,
+            SampleRate = 24000,
+            MelBins = 80,
+            HiddenDim = 192,
+            Layers = 4,
+            Heads = 4,
+            SpeakerEmbedDim = 64,
+            VocabSize = CleanRoomG2p.Inventory.Length,
+            LoraRank = 8,
+            LoraAlpha = 8f,
+            LearningRate = 3e-4f
+        },
+        VocalModelArchitecture.SingingTimbreLora => new VocalBlueprintConfig
+        {
+            ProjectName = "singing-timbre-lora",
+            Architecture = VocalModelArchitecture.SingingTimbreLora,
+            SampleRate = 24000,
+            MelBins = 80,
+            HiddenDim = 512,
+            Layers = 12,
+            Heads = 8,
+            SpeakerEmbedDim = 256,
+            VocabSize = CleanRoomG2p.Inventory.Length,
+            LoraRank = 32,
+            LoraAlpha = 32f,
+            LearningRate = 1e-4f
+        },
+        _ => new VocalBlueprintConfig
+        {
+            ProjectName = "haven-voice-24k",
+            Architecture = VocalModelArchitecture.HavenVoice,
+            SampleRate = 24000,
+            MelBins = 80,
+            HiddenDim = 512,
+            Layers = 12,
+            Heads = 8,
+            SpeakerEmbedDim = 192,
+            VocabSize = CleanRoomG2p.Inventory.Length,
+            LoraRank = 16,
+            LoraAlpha = 16f,
+            LearningRate = 2e-4f
+        }
+    };
+
+    public static BlueprintEstimate Estimate(VocalBlueprintConfig cfg)
+    {
+        long d = cfg.HiddenDim;
+        long layers = cfg.Layers;
+        long perLayerParams = 12L * d * d + 6L * d; // Self/cross-attn projections + SwiGLU FFN
+        long ioParams = (long)cfg.VocabSize * d + (long)cfg.MelBins * d * 2L + (long)cfg.SpeakerEmbedDim * d;
+        long vocoderParams = cfg.Architecture == VocalModelArchitecture.TinyFlow ? 1_200_000L : 8_500_000L;
+        long totalParams = ioParams + layers * perLayerParams + vocoderParams;
+
+        long trainableParams = cfg.Architecture == VocalModelArchitecture.SingingTimbreLora
+            ? layers * 4L * 2L * d * cfg.LoraRank + (long)cfg.SpeakerEmbedDim * d
+            : totalParams;
+
+        double f32Mb = totalParams * 4.0 / (1024.0 * 1024.0);
+        double bf16Mb = totalParams * 2.0 / (1024.0 * 1024.0);
+        double q8Mb = totalParams * 1.0625 / (1024.0 * 1024.0);
+        double trainVramGb = (trainableParams * 16.0 + totalParams * 2.0) / (1024.0 * 1024.0 * 1024.0) + 0.6;
+
+        double framesPerSec = (double)cfg.SampleRate / cfg.HopLength;
+        double gflopsPerSec = (2.0 * totalParams * framesPerSec) / 1e9;
+
+        string targetHw = cfg.Architecture == VocalModelArchitecture.TinyFlow
+            ? "Pure CPU AVX2/SIMD (<= 2 GB RAM)"
+            : (trainVramGb <= 8.0 ? "CUDA 8+ GB GPU or Pure CPU Baseline" : "CUDA 12+ GB GPU / Cloud TPU v5e/v6e");
+
+        return new BlueprintEstimate(
+            cfg.Architecture.ToString(),
+            totalParams,
+            trainableParams,
+            f32Mb,
+            bf16Mb,
+            q8Mb,
+            trainVramGb,
+            gflopsPerSec,
+            targetHw);
+    }
+
+    public static void SaveProject(string path, VocalBlueprintConfig cfg)
+    {
+        string? dir = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+        string json = JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true });
+        File.WriteAllText(path, json, Encoding.UTF8);
+    }
+
+    public static VocalBlueprintConfig LoadProject(string path)
+    {
+        string json = File.ReadAllText(path, Encoding.UTF8);
+        return JsonSerializer.Deserialize<VocalBlueprintConfig>(json)
+            ?? throw new InvalidDataException("Invalid .vfproj.json project file.");
+    }
+
+    /// <summary>
+    /// Generates a self-contained single-file Python CUDA / Cloud TPU (torch_xla) Flow-Matching DiT training kernel
+    /// with cross-attention phoneme conditioning, speaker/F0 AdaLN modulation, optional LoRA adapters, BF16 autocast,
+    /// EMA weights, and SafeTensors checkpoint export matching Vocal Forge's manifest.jsonl dataset format.
+    /// Zero Python is needed for dataset prep, G2P, CPU training, or preview synthesis.
+    /// </summary>
+    public static string EmitTrainingKernel(VocalBlueprintConfig cfg, string datasetDir, string outDir)
+    {
+        var ci = CultureInfo.InvariantCulture;
+        string path = Path.Combine(outDir, "train_vocal_kernel.py");
+        Directory.CreateDirectory(outDir);
+        string escapedDataDir = datasetDir.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        string escapedOutDir = outDir.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        string useLora = cfg.Architecture == VocalModelArchitecture.SingingTimbreLora ? "True" : "False";
+
+        string script = $$"""
+#!/usr/bin/env python3
+# Generated by Vocal Forge (Copyright (C) 2026 Daniel Elliott / Barrer Software)
+# SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial
+# Target Architecture: {{cfg.Architecture}} | SampleRate={{cfg.SampleRate}}Hz | MelBins={{cfg.MelBins}}
+
+import argparse
+import copy
+import json
+import math
+import os
+import struct
+import time
+import wave
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+from torch.utils.data import DataLoader, Dataset
+
+CFG = {
+    "architecture": "{{cfg.Architecture}}",
+    "sample_rate": {{cfg.SampleRate}},
+    "fft_size": {{cfg.FftSize}},
+    "hop_length": {{cfg.HopLength}},
+    "mel_bins": {{cfg.MelBins}},
+    "hidden_dim": {{cfg.HiddenDim}},
+    "layers": {{cfg.Layers}},
+    "heads": {{cfg.Heads}},
+    "vocab_size": {{cfg.VocabSize}},
+    "speaker_dim": {{cfg.SpeakerEmbedDim}},
+    "use_lora": {{useLora}},
+    "lora_rank": {{cfg.LoraRank}},
+    "lora_alpha": {{cfg.LoraAlpha.ToString("G", ci)}},
+    "lr": {{cfg.LearningRate.ToString("G", ci)}},
+    "dataset_dir": "{{escapedDataDir}}",
+    "out_dir": "{{escapedOutDir}}",
+}
+
+
+def build_mel_filterbank(sr: int, n_fft: int, n_mels: int, fmin: float = 20.0, fmax: float = 8000.0) -> torch.Tensor:
+    fmax = min(fmax, sr * 0.5)
+    hz_to_mel = lambda f: 2595.0 * math.log10(1.0 + f / 700.0)
+    mel_to_hz = lambda m: 700.0 * (10.0 ** (m / 2595.0) - 1.0)
+    mel_pts = torch.linspace(hz_to_mel(fmin), hz_to_mel(fmax), n_mels + 2)
+    hz_pts = torch.tensor([mel_to_hz(float(m)) for m in mel_pts], dtype=torch.float32)
+    fft_freqs = torch.linspace(0.0, sr * 0.5, n_fft // 2 + 1)
+    bank = torch.zeros(n_mels, n_fft // 2 + 1, dtype=torch.float32)
+    for m in range(n_mels):
+        left, center, right = hz_pts[m], hz_pts[m + 1], hz_pts[m + 2]
+        enorm = 2.0 / max(1e-6, float(right - left))
+        up = (fft_freqs - left) / max(1e-6, float(center - left))
+        down = (right - fft_freqs) / max(1e-6, float(right - center))
+        bank[m] = torch.clamp(torch.minimum(up, down), min=0.0) * enorm
+    return bank
+
+
+def read_wav_mono(path: Path) -> torch.Tensor:
+    with wave.open(str(path), "rb") as wf:
+        ch = wf.getnchannels()
+        sw = wf.getsampwidth()
+        frames = wf.readframes(wf.getnframes())
+    if sw == 2:
+        vals = struct.unpack(f"<{len(frames)//2}h", frames)
+        t = torch.tensor(vals, dtype=torch.float32) / 32768.0
+    else:
+        raise ValueError(f"Expected 16-bit PCM WAV from Vocal Forge curate output, got {sw*8}-bit: {path}")
+    if ch > 1:
+        t = t.view(-1, ch).mean(dim=1)
+    return t
+
+
+class VocalManifestDataset(Dataset):
+    def __init__(self, dataset_dir: str, max_frames: int = 512):
+        self.root = Path(dataset_dir)
+        self.max_frames = max_frames
+        self.entries = []
+        self.speakers = {"default": 0}
+        manifest = self.root / "manifest.jsonl"
+        if not manifest.exists():
+            raise FileNotFoundError(f"manifest.jsonl not found in {dataset_dir}; run 'vocal-forge curate' first.")
+        with open(manifest, "r", encoding="utf-8") as f:
+            for line in f:
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                spk = rec.get("SpeakerId", "default") or "default"
+                if spk not in self.speakers:
+                    self.speakers[spk] = len(self.speakers)
+                self.entries.append(rec)
+        self.mel_bank = build_mel_filterbank(CFG["sample_rate"], CFG["fft_size"], CFG["mel_bins"])
+        self.hann = torch.hann_window(CFG["fft_size"])
+
+    def __len__(self) -> int:
+        return len(self.entries)
+
+    def __getitem__(self, idx: int):
+        rec = self.entries[idx]
+        wav_path = self.root / rec["AudioRelativePath"]
+        wav = read_wav_mono(wav_path)
+        stft = torch.stft(wav, n_fft=CFG["fft_size"], hop_length=CFG["hop_length"], window=self.hann, return_complex=True)
+        mag = stft.abs()
+        mel = torch.log(torch.clamp(self.mel_bank @ mag, min=1e-5)).transpose(0, 1)  # [T, MelBins]
+        if mel.size(0) > self.max_frames:
+            mel = mel[: self.max_frames]
+        tokens = torch.tensor(rec.get("TokenIds", [1, 2]), dtype=torch.long)
+        spk_id = self.speakers.get(rec.get("SpeakerId", "default") or "default", 0)
+        f0 = float(rec.get("MedianF0Hz", 180.0) or 180.0)
+        return mel, tokens, spk_id, f0
+
+
+def collate_vocal_batch(batch):
+    max_t = max(x[0].size(0) for x in batch)
+    max_tok = max(x[1].size(0) for x in batch)
+    b = len(batch)
+    mels = torch.zeros(b, max_t, CFG["mel_bins"], dtype=torch.float32)
+    mel_mask = torch.zeros(b, max_t, dtype=torch.float32)
+    toks = torch.zeros(b, max_tok, dtype=torch.long)
+    spks = torch.zeros(b, dtype=torch.long)
+    f0s = torch.zeros(b, dtype=torch.float32)
+    for i, (mel, tok, spk, f0) in enumerate(batch):
+        mels[i, : mel.size(0)] = mel
+        mel_mask[i, : mel.size(0)] = 1.0
+        toks[i, : tok.size(0)] = tok
+        spks[i] = spk
+        f0s[i] = math.log2(max(50.0, f0) / 180.0)
+    return mels, mel_mask, toks, spks, f0s
+
+
+class LoRALinear(nn.Module):
+    def __init__(self, in_f: int, out_f: int, rank: int, alpha: float):
+        super().__init__()
+        self.base = nn.Linear(in_f, out_f)
+        self.lora_a = nn.Parameter(torch.randn(rank, in_f) * 0.02)
+        self.lora_b = nn.Parameter(torch.zeros(out_f, rank))
+        self.scale = alpha / max(1, rank)
+        for p in self.base.parameters():
+            p.requires_grad = False
+
+    def forward(self, x):
+        return self.base(x) + F.linear(F.linear(x, self.lora_a), self.lora_b) * self.scale
+
+
+class FlowBlock(nn.Module):
+    def __init__(self, dim: int, heads: int, use_lora: bool = False, rank: int = 16, alpha: float = 16.0):
+        super().__init__()
+        self.norm1 = nn.RMSNorm(dim)
+        self.self_attn = nn.MultiheadAttention(dim, heads, batch_first=True)
+        self.norm_cross = nn.RMSNorm(dim)
+        self.cross_attn = nn.MultiheadAttention(dim, heads, batch_first=True)
+        self.norm2 = nn.RMSNorm(dim)
+        lin = (lambda a, b: LoRALinear(a, b, rank, alpha)) if use_lora else nn.Linear
+        self.ffn_gate = lin(dim, dim * 4)
+        self.ffn_up = lin(dim, dim * 4)
+        self.ffn_down = lin(dim * 4, dim)
+        self.ada_mod = nn.Sequential(nn.SiLU(), nn.Linear(dim, dim * 2))
+
+    def forward(self, x, text_ctx, cond_vec):
+        shift, scale = self.ada_mod(cond_vec).unsqueeze(1).chunk(2, dim=-1)
+        h = self.norm1(x) * (1.0 + scale) + shift
+        x = x + self.self_attn(h, h, h, need_weights=False)[0]
+        hc = self.norm_cross(x)
+        x = x + self.cross_attn(hc, text_ctx, text_ctx, need_weights=False)[0]
+        hf = self.norm2(x)
+        x = x + self.ffn_down(F.silu(self.ffn_gate(hf)) * self.ffn_up(hf))
+        return x
+
+
+class HavenVocalFlow(nn.Module):
+    def __init__(self, num_speakers: int = 64):
+        super().__init__()
+        d = CFG["hidden_dim"]
+        self.mel_in = nn.Linear(CFG["mel_bins"], d)
+        self.txt_emb = nn.Embedding(CFG["vocab_size"], d)
+        self.txt_enc = nn.TransformerEncoderLayer(d_model=d, nhead=CFG["heads"], dim_feedforward=d * 2, activation="gelu", batch_first=True)
+        self.spk_emb = nn.Embedding(max(1, num_speakers), CFG["speaker_dim"])
+        self.spk_proj = nn.Linear(CFG["speaker_dim"] + 1, d)
+        self.t_proj = nn.Sequential(nn.Linear(16, d), nn.SiLU(), nn.Linear(d, d))
+        self.blocks = nn.ModuleList([
+            FlowBlock(d, CFG["heads"], CFG["use_lora"], CFG["lora_rank"], CFG["lora_alpha"])
+            for _ in range(CFG["layers"])
+        ])
+        self.final_norm = nn.RMSNorm(d)
+        self.vel_out = nn.Linear(d, CFG["mel_bins"])
+
+    def _time_embed(self, t: torch.Tensor) -> torch.Tensor:
+        freqs = (2.0 ** torch.arange(8, device=t.device, dtype=t.dtype)) * math.pi
+        args = t.view(-1, 1) * freqs.view(1, -1)
+        return torch.cat([torch.sin(args), torch.cos(args)], dim=-1)
+
+    def _pos_embed(self, seq_len: int, dim: int, device, dtype) -> torch.Tensor:
+        pos = torch.arange(seq_len, device=device, dtype=dtype).unsqueeze(1)
+        div = torch.exp(torch.arange(0, dim, 2, device=device, dtype=dtype) * (-math.log(10000.0) / dim))
+        pe = torch.zeros(seq_len, dim, device=device, dtype=dtype)
+        pe[:, 0::2] = torch.sin(pos * div)
+        pe[:, 1::2] = torch.cos(pos * div[: pe[:, 1::2].size(1)])
+        return pe.unsqueeze(0)
+
+    def forward(self, xt, t, tokens, speaker_ids=None, f0_norm=None):
+        b, seq_len, _ = xt.shape
+        if speaker_ids is None:
+            speaker_ids = torch.zeros(b, dtype=torch.long, device=xt.device)
+        if f0_norm is None:
+            f0_norm = torch.zeros(b, dtype=xt.dtype, device=xt.device)
+
+        txt_pos = self._pos_embed(tokens.size(1), CFG["hidden_dim"], xt.device, xt.dtype)
+        text_ctx = self.txt_enc(self.txt_emb(tokens) + txt_pos)
+
+        spk_feat = torch.cat([self.spk_emb(speaker_ids), f0_norm.view(-1, 1)], dim=-1)
+        cond_vec = self.t_proj(self._time_embed(t)) + self.spk_proj(spk_feat)
+
+        h = self.mel_in(xt) + self._pos_embed(seq_len, CFG["hidden_dim"], xt.device, xt.dtype)
+        for blk in self.blocks:
+            h = blk(h, text_ctx, cond_vec)
+        return self.vel_out(self.final_norm(h))
+
+
+def save_safetensors_compat(model: nn.Module, path: Path, metadata: dict):
+    try:
+        from safetensors.torch import save_file
+        save_file({k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}, str(path), metadata=metadata)
+    except ImportError:
+        torch.save({"state_dict": model.state_dict(), "metadata": metadata}, str(path.with_suffix(".pt")))
+
+
+def main():
+    ap = argparse.ArgumentParser(description="Vocal Forge CUDA/TPU Flow-Matching DiT Trainer")
+    ap.add_argument("--data", default=CFG["dataset_dir"])
+    ap.add_argument("--out", default=CFG["out_dir"])
+    ap.add_argument("--steps", type=int, default=1000)
+    ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--lr", type=float, default=CFG["lr"])
+    ap.add_argument("--tpu", action="store_true", help="Enable Google Cloud TPU via torch_xla")
+    ap.add_argument("--dry-run", action="store_true", help="Instantiate model and report parameters without training")
+    args = ap.parse_args()
+
+    xm = None
+    if args.tpu:
+        import torch_xla.core.xla_model as xm  # type: ignore
+        device = xm.xla_device()
+    elif torch.cuda.is_available():
+        device = torch.device("cuda")
+    else:
+        device = torch.device("cpu")
+
+    if args.dry_run:
+        model = HavenVocalFlow().to(device)
+        total = sum(p.numel() for p in model.parameters())
+        trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
+        print(f"[VocalForge Kernel] device={device} arch={CFG['architecture']} total={total:,} trainable={trainable:,}")
+        return
+
+    ds = VocalManifestDataset(args.data)
+    loader = DataLoader(ds, batch_size=min(args.batch_size, len(ds)), shuffle=True, collate_fn=collate_vocal_batch)
+    model = HavenVocalFlow(num_speakers=max(64, len(ds.speakers))).to(device)
+    ema_model = copy.deepcopy(model).eval()
+
+    trainable_params = [p for p in model.parameters() if p.requires_grad]
+    opt = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=1e-4)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    print(f"[VocalForge Kernel] device={device} utterances={len(ds)} speakers={len(ds.speakers)} steps={args.steps}")
+    step = 0
+    t0 = time.time()
+    while step < args.steps:
+        for mels, mel_mask, toks, spks, f0s in loader:
+            step += 1
+            mels, mel_mask, toks, spks, f0s = mels.to(device), mel_mask.to(device), toks.to(device), spks.to(device), f0s.to(device)
+            x0 = torch.randn_like(mels)
+            t = torch.rand(mels.size(0), device=device) * 0.96 + 0.02
+            t_b = t.view(-1, 1, 1)
+            xt = (1.0 - t_b) * x0 + t_b * mels
+            target_v = mels - x0
+
+            opt.zero_grad(set_to_none=True)
+            use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                pred_v = model(xt, t, toks, spks, f0s)
+                sq_err = ((pred_v - target_v) ** 2).mean(dim=-1) * mel_mask
+                loss = sq_err.sum() / mel_mask.sum().clamp(min=1.0)
+
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+            if xm is not None:
+                xm.optimizer_step(opt)
+                xm.mark_step()
+            else:
+                opt.step()
+
+            decay = min(0.995, (step + 1) / (step + 10))
+            with torch.no_grad():
+                for ep, p in zip(ema_model.parameters(), model.parameters()):
+                    ep.mul_(decay).add_(p, alpha=1.0 - decay)
+
+            if step == 1 or step % 50 == 0 or step >= args.steps:
+                print(f"Step {step}/{args.steps} | FlowLoss={loss.item():.4f} | elapsed={time.time()-t0:.1f}s")
+            if step >= args.steps:
+                break
+
+    meta = {"engine": "VocalForge", "architecture": CFG["architecture"], "sample_rate": str(CFG["sample_rate"]), "speakers": ",".join(ds.speakers.keys())}
+    out_path = out_dir / "haven_vocal_dit.safetensors"
+    save_safetensors_compat(ema_model, out_path, meta)
+    print(f"[VocalForge Kernel] Saved EMA checkpoint -> {out_path}")
+
+
+if __name__ == "__main__":
+    main()
+""";
+        File.WriteAllText(path, script, Encoding.UTF8);
+        return path;
+    }
+}

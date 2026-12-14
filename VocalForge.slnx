@@ -1,0 +1,6 @@
+<Solution>
+  <Project Path="VocalForge.csproj" />
+  <Project Path="VocalForge.App/VocalForge.App.csproj" />
+  <Project Path="VocalForge.Core/VocalForge.Core.csproj" />
+  <Project Path="VocalForge.Tests/VocalForge.Tests.csproj" />
+</Solution>

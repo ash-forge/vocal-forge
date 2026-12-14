@@ -1,0 +1,596 @@
+// Copyright (C) 2026 Daniel Elliott / Barrer Software. All rights reserved.
+// SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial
+
+using System.Buffers.Binary;
+using System.Net;
+using System.Net.Http;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using VocalForge.Core;
+
+namespace VocalForge.Tests;
+
+public static class TestRunner
+{
+    private static int _passed;
+    private static int _failed;
+
+    public static int Main()
+    {
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"vocal_forge_tests_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempRoot);
+
+        try
+        {
+            RunTest("ScalarMathFp16Bf16Q8AndSimdOps", TestScalarMathAndSimd);
+            RunTest("WavCodecChunksAntiAliasedResampleAndNormalize", () => TestWavCodecAndResample(tempRoot));
+            RunTest("SpectralDspFftLogMelF0ContourAndBothVocoders", TestDspProfilerAndVocoders);
+            RunTest("CleanRoomG2pNumbersContractionsAndFrameAlignment", TestG2pAndAlignment);
+            RunTest("VadSlicerMultiSpeakerFoundryAndTarShard", () => TestVadAndDatasetFoundry(tempRoot));
+            RunTest("NativeFlowTrainerV3ResidualCfgHeunAndSynth", () => TestNativeFlowTrainerV2AndSynth(tempRoot));
+            RunTest("NativeFlowTrainerLegacyV1AndV2BackwardCompatibility", () => TestLegacyV1Compatibility(tempRoot));
+            RunTest("CheckpointInspectorVfCkptAndSafeTensors", () => TestCheckpointInspector(tempRoot));
+            RunTest("BroadcastMasteringMelodyParserAndVoiceConversion", () => TestMasteringMelodyAndVoiceConversion(tempRoot));
+            RunTest("SyntheticDemoCorpusAndReferenceTimbreSynth", () => TestSyntheticDemoCorpusAndReferenceSynth(tempRoot));
+            RunTest("VocalBlueprintPresetsProjectAndKernelEmit", () => TestBlueprintAndKernel(tempRoot));
+            RunTest("EmbeddedApiServerStudioEndpointsAndUploadAudit", () => TestApiServerStudioAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("EmbeddedApiServerOpenAiSpeechAndModels", () => TestApiServerOpenAiTtsAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("EmbeddedApiServerAsyncJobsAndApiKeyAuth", () => TestApiServerJobsAndAuthAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("EmbeddedApiServerV3ConvertMicSaveVoicesAndHavenProbe", () => TestApiServerV3RoutesAsync(tempRoot).GetAwaiter().GetResult());
+        }
+        finally
+        {
+            try { Directory.Delete(tempRoot, recursive: true); } catch { }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine($"VocalForge.Tests Summary: {_passed} passed, {_failed} failed.");
+        return _failed == 0 ? 0 : 1;
+    }
+
+    private static void RunTest(string name, Action body)
+    {
+        try
+        {
+            body();
+            _passed++;
+            Console.WriteLine($"  [PASS] {name}");
+        }
+        catch (Exception ex)
+        {
+            _failed++;
+            Console.Error.WriteLine($"  [FAIL] {name}: {ex.Message}\n{ex.StackTrace}");
+        }
+    }
+
+    private static void Assert(bool cond, string msg)
+    {
+        if (!cond) throw new InvalidOperationException($"Assertion failed: {msg}");
+    }
+
+    private static float[] SynthesizeHarmonicTone(int sampleRate, double seconds, float f0Hz, float amp = 0.5f, float dcOffset = 0f)
+    {
+        int n = (int)(sampleRate * seconds);
+        float[] samples = new float[n];
+        for (int i = 0; i < n; i++)
+        {
+            double t = (double)i / sampleRate;
+            double sig = Math.Sin(2.0 * Math.PI * f0Hz * t)
+                       + 0.45 * Math.Sin(2.0 * Math.PI * f0Hz * 2.0 * t)
+                       + 0.25 * Math.Sin(2.0 * Math.PI * f0Hz * 3.0 * t);
+            samples[i] = dcOffset + (float)(amp * (sig / 1.7));
+        }
+        return samples;
+    }
+
+    private static void TestScalarMathAndSimd()
+    {
+        ushort h = ScalarMath.FloatToHalf(1.5f);
+        Assert(MathF.Abs(ScalarMath.HalfToFloat(h) - 1.5f) < 1e-3f, "FP16 roundtrip mismatch");
+
+        ushort bf = ScalarMath.FloatToBFloat16(-3.25f);
+        Assert(MathF.Abs(ScalarMath.BFloat16ToFloat(bf) + 3.25f) < 1e-2f, "BF16 roundtrip mismatch");
+
+        float[] a = Enumerable.Range(0, 73).Select(i => (i - 36) * 0.1f).ToArray();
+        float[] b = Enumerable.Range(0, 73).Select(i => (i % 7 - 3) * 0.25f).ToArray();
+        float expectedDot = 0f;
+        for (int i = 0; i < a.Length; i++) expectedDot += a[i] * b[i];
+        float simdDot = ScalarMath.Dot(a, b);
+        Assert(MathF.Abs(simdDot - expectedDot) < 1e-3f, $"SIMD Dot mismatch: {simdDot} vs {expectedDot}");
+
+        float[] dst = (float[])a.Clone();
+        ScalarMath.Axpy(dst, b, 2.5f);
+        for (int i = 0; i < a.Length; i++)
+            Assert(MathF.Abs(dst[i] - (a[i] + 2.5f * b[i])) < 1e-4f, $"SIMD Axpy mismatch at {i}");
+
+        byte[] q = ScalarMath.QuantizeQ8_0(a);
+        float[] dq = ScalarMath.DequantizeQ8_0(q, a.Length);
+        for (int i = 0; i < a.Length; i++)
+            Assert(MathF.Abs(a[i] - dq[i]) < 0.04f, $"Q8_0 error too large at {i}: {a[i]} vs {dq[i]}");
+    }
+
+    private static void TestWavCodecAndResample(string tempRoot)
+    {
+        float[] src48k = SynthesizeHarmonicTone(48000, 1.0, 220f, 0.25f, dcOffset: 0.08f);
+        string wavPath = Path.Combine(tempRoot, "tone48k.wav");
+
+        byte[] stereoBytes;
+        using (var ms = new MemoryStream())
+        using (var bw = new BinaryWriter(ms, Encoding.ASCII))
+        {
+            int dataBytes = src48k.Length * 2 * 2;
+            bw.Write("RIFF"u8);
+            bw.Write(36 + 12 + dataBytes);
+            bw.Write("WAVE"u8);
+            bw.Write("fmt "u8);
+            bw.Write(16);
+            bw.Write((ushort)1);
+            bw.Write((ushort)2);
+            bw.Write(48000);
+            bw.Write(48000 * 4);
+            bw.Write((ushort)4);
+            bw.Write((ushort)16);
+            bw.Write("JUNK"u8);
+            bw.Write(4);
+            bw.Write(new byte[] { 1, 2, 3, 4 });
+            bw.Write("data"u8);
+            bw.Write(dataBytes);
+            for (int i = 0; i < src48k.Length; i++)
+            {
+                short s = (short)Math.Clamp((int)(src48k[i] * 32767f), short.MinValue, short.MaxValue);
+                bw.Write(s);
+                bw.Write(s);
+            }
+            stereoBytes = ms.ToArray();
+        }
+        File.WriteAllBytes(wavPath, stereoBytes);
+
+        WavAudioData decoded = NativeWavCodec.ReadWav(wavPath);
+        Assert(decoded.SampleRate == 48000 && decoded.Channels == 2, "WAV header decode mismatch");
+        Assert(Math.Abs(decoded.DurationSeconds - 1.0) < 0.01, "WAV duration mismatch");
+
+        float[] resampled = NativeWavCodec.ResampleCubic(decoded.MonoSamples, 48000, 24000);
+        Assert(Math.Abs(resampled.Length - 24000) <= 2, $"Expected ~24000 samples, got {resampled.Length}");
+
+        // Anti-aliasing check: 18 kHz pure sine at 48 kHz must be strongly attenuated when downsampling to 24 kHz (Nyquist=12 kHz)
+        float[] highFreq48k = new float[24000];
+        for (int i = 0; i < highFreq48k.Length; i++)
+            highFreq48k[i] = MathF.Sin(2f * MathF.PI * 18000f * i / 48000f);
+        float[] downHigh = NativeWavCodec.ResampleSinc(highFreq48k, 48000, 24000);
+        float aliasedRms = ScalarMath.Rms(downHigh);
+        Assert(aliasedRms < 0.05f, $"Anti-aliasing filter failed to suppress 18 kHz above 12 kHz Nyquist: RMS={aliasedRms:F4}");
+
+        float[] norm = NativeWavCodec.NormalizeAudio(resampled, -20.0f);
+        float rmsDb = ScalarMath.LinearToDbfs(ScalarMath.Rms(norm));
+        Assert(MathF.Abs(rmsDb - (-20.0f)) < 1.5f, $"Expected normalized ~-20 dBFS, got {rmsDb:F2}");
+
+        string outWav = Path.Combine(tempRoot, "out24k.wav");
+        NativeWavCodec.WriteWavPcm16(outWav, norm, 24000);
+        WavAudioData round = NativeWavCodec.ReadWav(outWav);
+        Assert(round.SampleRate == 24000 && round.Channels == 1, "PCM16 roundtrip failed");
+    }
+
+    private static void TestDspProfilerAndVocoders()
+    {
+        float[] tone = SynthesizeHarmonicTone(24000, 1.2, 220f, 0.5f);
+        var wav = new WavAudioData(24000, 1, 16, 1, tone);
+
+        VocalAuditVisualization viz = VocalDspProfiler.AnalyzeWithVisualization(wav);
+        VocalAudioProfile prof = viz.Profile;
+        Assert(prof.MelBins == 80 && prof.MelFrames > 90, $"Unexpected mel shape: {prof.MelFrames}x{prof.MelBins}");
+        Assert(MathF.Abs(prof.MedianF0Hz - 220f) < 6f, $"Expected sub-sample F0 ~220Hz, got {prof.MedianF0Hz}");
+        Assert(prof.VoicedRatio > 0.7f, $"Expected high voiced ratio, got {prof.VoicedRatio}");
+        Assert(prof.ClippedSamples == 0, "Should not clip clean tone");
+        Assert(viz.WaveformMin.Length == 200 && viz.MelHeatmapBytes.Length == viz.MelHeatmapRows * viz.MelHeatmapCols, "Visualization buffers invalid");
+
+        float[][] mel = VocalDspProfiler.ComputeLogMelSpectrogram(tone, 24000, 1024, 256, 80);
+        var (f0, voiced, _) = VocalDspProfiler.ExtractFramePitchAndEnergy(tone, 24000, 256, mel.Length);
+
+        float[] glAudio = VocalDspProfiler.SynthesizeFromLogMelGriffinLim(mel, 24000, 1024, 256, iterations: 12);
+        Assert(glAudio.Length > 20000 && ScalarMath.Rms(glAudio) > 0.01f, "Fast Griffin-Lim reconstruction failed");
+
+        // HNM vocoder with +5 semitones pitch shift should shift median F0 cleanly upward (~220 * 2^(5/12) ≈ 293 Hz)
+        float[] hnmShifted = VocalDspProfiler.SynthesizeHarmonicPlusNoise(mel, f0, voiced, 24000, 1024, 256, pitchShiftSemitones: 5f, griffinLimIterations: 10);
+        var (shiftedF0, _) = VocalDspProfiler.EstimatePitchAutocorr(hnmShifted, 24000);
+        Assert(shiftedF0 > 260f && shiftedF0 < 330f, $"Expected HNM +5st pitch shift ~293Hz, got {shiftedF0:F1}Hz");
+    }
+
+    private static void TestG2pAndAlignment()
+    {
+        string norm = CleanRoomG2p.NormalizeText("Don't stop, Haven AI 2026 at 24kHz is 100% online!");
+        Assert(norm.Contains("twenty twenty six", StringComparison.OrdinalIgnoreCase), $"Year normalization failed: '{norm}'");
+        Assert(norm.Contains("twenty four kilohertz", StringComparison.OrdinalIgnoreCase), $"Unit normalization failed: '{norm}'");
+        Assert(norm.Contains("one hundred percent", StringComparison.OrdinalIgnoreCase), $"Percent normalization failed: '{norm}'");
+
+        var (phones, ids) = CleanRoomG2p.Encode("Hello Ash, system online!");
+        Assert(phones.StartsWith("<bos>") && phones.EndsWith("<eos>"), "Missing BOS/EOS markers");
+        Assert(phones.Contains("AE SH", StringComparison.Ordinal), $"Lexicon hit missing in '{phones}'");
+        Assert(ids.Length >= 8, "Expected non-trivial phoneme sequence");
+
+        int estNormal = CleanRoomG2p.EstimateNaturalFrameCount(ids, 1.0f);
+        int estFast = CleanRoomG2p.EstimateNaturalFrameCount(ids, 2.0f);
+        Assert(estNormal > estFast && estFast >= 24, $"Expected faster speed to yield fewer frames ({estNormal} vs {estFast})");
+
+        var (prev, cur, next, prog, voiced) = CleanRoomG2p.BuildFrameAlignment(ids, estNormal);
+        Assert(cur.Length == estNormal && prev.Length == estNormal && next.Length == estNormal, "Alignment array length mismatch");
+        Assert(cur[0] == ids[0] && cur[^1] == ids[^1], "Monotonic alignment should span BOS to EOS");
+        Assert(prog.All(p => p >= 0f && p <= 1f) && voiced.Any(v => v > 0.8f), "Invalid alignment progress/voicing");
+
+        string vocabJson = CleanRoomG2p.ExportVocabJson();
+        Assert(vocabJson.Contains("vocab_size", StringComparison.Ordinal), "Missing vocab JSON");
+    }
+
+    private static void TestVadAndDatasetFoundry(string tempRoot)
+    {
+        string rawDir = Path.Combine(tempRoot, "raw_audio");
+        string ashDir = Path.Combine(rawDir, "ash");
+        string danDir = Path.Combine(rawDir, "daniel");
+        string dsDir = Path.Combine(tempRoot, "curated_ds");
+        Directory.CreateDirectory(ashDir);
+        Directory.CreateDirectory(danDir);
+
+        int sr = 24000;
+        float[] burstA = SynthesizeHarmonicTone(sr, 1.8, 230f, 0.45f);
+        float[] burstB = SynthesizeHarmonicTone(sr, 1.8, 130f, 0.45f);
+        float[] silence = new float[(int)(sr * 0.9)];
+        float[] multi = [.. silence, .. burstA, .. silence, .. burstA, .. silence];
+        List<SpeechSegment> sliced = VoiceDatasetFoundry.SliceOnSilence(multi, sr, minClipSec: 1.0, maxClipSec: 5.0);
+        Assert(sliced.Count == 2, $"Expected 2 VAD speech slices, got {sliced.Count}");
+
+        NativeWavCodec.WriteWavPcm16(Path.Combine(ashDir, "hello_haven.wav"), burstA, sr);
+        File.WriteAllText(Path.Combine(ashDir, "hello_haven.txt"), "Hello Haven vocal forge.");
+        NativeWavCodec.WriteWavPcm16(Path.Combine(ashDir, "duplicate_clip.wav"), burstA, sr); // exact duplicate
+        NativeWavCodec.WriteWavPcm16(Path.Combine(danDir, "daniel_check.wav"), burstB, sr);
+        File.WriteAllText(Path.Combine(danDir, "daniel_check.txt"), "Daniel sovereign voice check.");
+
+        var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.TinyFlow);
+        DatasetBuildReport rep = VoiceDatasetFoundry.BuildDataset(rawDir, dsDir, cfg, packTarShard: true);
+        Assert(rep.SegmentsExported == 2 && rep.DuplicateSkipped == 1, $"Expected 2 kept + 1 deduped, got {rep.SegmentsExported}/{rep.DuplicateSkipped}");
+        Assert(rep.SpeakersDiscovered is { Count: 2 }, $"Expected 2 auto-discovered speakers (ash, daniel), got {rep.SpeakersDiscovered?.Count}");
+        Assert(File.Exists(rep.ManifestJsonlPath), "manifest.jsonl missing");
+        Assert(rep.TarShardPath != null && File.Exists(rep.TarShardPath) && new FileInfo(rep.TarShardPath).Length >= 2048, "POSIX tar shard invalid");
+    }
+
+    private static void TestNativeFlowTrainerV2AndSynth(string tempRoot)
+    {
+        string trainOut = Path.Combine(tempRoot, "train_v2_out");
+        float[] toneAsh = SynthesizeHarmonicTone(24000, 1.0, 235f, 0.45f);
+        float[] toneDan = SynthesizeHarmonicTone(24000, 1.0, 130f, 0.45f);
+
+        float[][] melAsh = VocalDspProfiler.ComputeLogMelSpectrogram(toneAsh, 24000);
+        var (f0Ash, _, enAsh) = VocalDspProfiler.ExtractFramePitchAndEnergy(toneAsh, 24000, 256, melAsh.Length);
+        float[][] melDan = VocalDspProfiler.ComputeLogMelSpectrogram(toneDan, 24000);
+        var (f0Dan, _, enDan) = VocalDspProfiler.ExtractFramePitchAndEnergy(toneDan, 24000, 256, melDan.Length);
+
+        var (_, tokAsh) = CleanRoomG2p.Encode("Hello Ash vocal check.");
+        var (_, tokDan) = CleanRoomG2p.Encode("Daniel system online.");
+
+        var samples = new List<VocalTrainSample>
+        {
+            new(tokAsh, melAsh, "ash", f0Ash, enAsh),
+            new(tokDan, melDan, "daniel", f0Dan, enDan)
+        };
+
+        var trainer = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 16, hiddenDim: 64, melBins: 80, seed: 2026);
+        VocalTrainSummary sum = trainer.TrainOnSamples(samples, trainOut, steps: 60, learningRate: 4e-3f);
+
+        Assert(sum.StepsCompleted == 60 && sum.FormatVersion == 3, "Expected 60 steps on V3 residual trainer");
+        Assert(sum.BestLoss < sum.InitialLoss, $"Flow loss should improve: init={sum.InitialLoss:F4}, best={sum.BestLoss:F4}");
+        Assert(sum.Speakers is { Count: >= 2 } && sum.Speakers.Contains("ash") && sum.Speakers.Contains("daniel"), "Multi-speaker roster missing");
+        Assert(File.Exists(sum.CheckpointPath) && File.Exists(sum.SafeTensorsPath) && File.Exists(sum.PreviewWavPath!), "Outputs missing");
+
+        // Reload checkpoint, verify speaker F0 persistence, resume 20 more steps, and run high-level SynthesizeAudio
+        var loaded = NativeVocalTrainer.LoadCheckpoint(sum.CheckpointPath);
+        Assert(loaded.GetSpeakerMedianF0("ash") > 200f && loaded.GetSpeakerMedianF0("daniel") < 160f, "Speaker median F0 not persisted");
+
+        var resumed = loaded.TrainOnSamples(samples, trainOut, steps: 20, learningRate: 2e-3f);
+        Assert(resumed.StepsCompleted == 20, "Resumed training failed");
+
+        var (audioHnm, melOut, _, phones) = loaded.SynthesizeAudio("Haven voice test 2026!", new VocalSynthOptions { SpeakerId = "ash", Vocoder = VocoderMode.HarmonicPlusNoise, PitchShiftSemitones = 2f });
+        Assert(audioHnm.Length > 10000 && melOut.Length >= 24 && phones.Contains("HH EY V AH N"), "High-level SynthesizeAudio failed");
+    }
+
+    private static void TestLegacyV1Compatibility(string tempRoot)
+    {
+        string v1Path = Path.Combine(tempRoot, "legacy_v1.vfckpt");
+        var v1 = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 16, hiddenDim: 32, melBins: 80, seed: 7, formatVersion: 1);
+        v1.SaveCheckpoint(v1Path);
+
+        var reloaded = NativeVocalTrainer.LoadCheckpoint(v1Path);
+        Assert(reloaded.FormatVersion == 1, "Legacy V1 format version mismatch");
+        var (_, toks) = CleanRoomG2p.Encode("Legacy check.");
+        float[][] mel = reloaded.SampleMel(toks, numFrames: 24, odeSteps: 6);
+        Assert(mel.Length == 24 && mel[0].Length == 80, "Legacy V1 sampling failed");
+
+        string v2Path = Path.Combine(tempRoot, "legacy_v2.vfckpt");
+        var v2 = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 16, hiddenDim: 32, melBins: 80, seed: 9, formatVersion: 2);
+        v2.ResolveOrRegisterSpeaker("ash", 232f);
+        v2.SaveCheckpoint(v2Path);
+
+        var reloadedV2 = NativeVocalTrainer.LoadCheckpoint(v2Path);
+        Assert(reloadedV2.FormatVersion == 2 && reloadedV2.Speakers.Contains("ash"), "Legacy V2 reload mismatch");
+        float[][] melV2 = reloadedV2.SampleMel(toks, numFrames: 24, odeSteps: 6, speakerId: "ash");
+        Assert(melV2.Length == 24 && melV2[0].Length == 80, "Legacy V2 sampling failed");
+    }
+
+    private static void TestCheckpointInspector(string tempRoot)
+    {
+        string ckpt = Path.Combine(tempRoot, "inspect_me.vfckpt");
+        string st = Path.Combine(tempRoot, "inspect_me.safetensors");
+        var model = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 16, hiddenDim: 48, melBins: 80);
+        model.ResolveOrRegisterSpeaker("ash", 230f);
+        model.SaveCheckpoint(ckpt);
+        model.SaveSafeTensors(st);
+
+        VocalCheckpointInfo ckptInfo = VocalCheckpointInspector.Inspect(ckpt);
+        Assert(ckptInfo.Format == NativeVocalTrainer.MagicHeaderV3 && ckptInfo.Speakers.Contains("ash") && ckptInfo.TotalParameters > 1000, "VFCKPT V3 inspection failed");
+
+        VocalCheckpointInfo stInfo = VocalCheckpointInspector.Inspect(st);
+        Assert(stInfo.Format == "SafeTensors" && stInfo.Tensors.Count == 8 && stInfo.Metadata["engine"] == "VocalForge", "SafeTensors V3 inspection failed");
+
+        var discovered = VocalCheckpointInspector.DiscoverCheckpoints(tempRoot);
+        Assert(discovered.Count >= 2, $"Expected >=2 discovered checkpoints, got {discovered.Count}");
+    }
+
+    private static void TestBlueprintAndKernel(string tempRoot)
+    {
+        var hv = VocalBlueprint.CreatePreset(VocalModelArchitecture.HavenVoice);
+        var est = VocalBlueprint.Estimate(hv);
+        Assert(est.TotalParameters > 30_000_000, $"Expected >30M params for HavenVoice, got {est.TotalParameters}");
+
+        var lora = VocalBlueprint.CreatePreset(VocalModelArchitecture.SingingTimbreLora);
+        var loraEst = VocalBlueprint.Estimate(lora);
+        Assert(loraEst.TrainableParameters < loraEst.TotalParameters, "LoRA trainable params should be subset of total");
+
+        string projFile = Path.Combine(tempRoot, "project.vfproj.json");
+        VocalBlueprint.SaveProject(projFile, hv);
+        VocalBlueprintConfig reloaded = VocalBlueprint.LoadProject(projFile);
+        Assert(reloaded.HiddenDim == hv.HiddenDim && reloaded.Architecture == hv.Architecture, "Project reload mismatch");
+
+        string kernelPath = VocalBlueprint.EmitTrainingKernel(lora, tempRoot, tempRoot);
+        string script = File.ReadAllText(kernelPath);
+        Assert(script.Contains("class HavenVocalFlow", StringComparison.Ordinal) &&
+               script.Contains("class LoRALinear", StringComparison.Ordinal) &&
+               script.Contains("torch_xla", StringComparison.Ordinal),
+               "Emitted kernel missing DiT / LoRA / TPU classes");
+    }
+
+    private static async Task TestApiServerStudioAsync(string tempRoot)
+    {
+        string testWav = Path.Combine(tempRoot, "api_probe.wav");
+        byte[] wavBytes = NativeWavCodec.EncodeWavPcm16(SynthesizeHarmonicTone(24000, 0.9, 240f, 0.4f), 24000);
+        File.WriteAllBytes(testWav, wavBytes);
+
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+        string html = await http.GetStringAsync("/");
+        Assert(html.Contains("Vocal Forge", StringComparison.Ordinal) && html.Contains("/v1/audio/speech", StringComparison.Ordinal), "Embedded Studio HTML missing expected UI");
+
+        string health = await http.GetStringAsync("/api/health");
+        Assert(health.Contains("\"ok\":true", StringComparison.Ordinal), "Health endpoint failed");
+
+        string doctor = await http.GetStringAsync("/api/doctor");
+        Assert(doctor.Contains("simd_lanes", StringComparison.Ordinal), "Doctor endpoint missing SIMD telemetry");
+
+        using var g2pResp = await http.PostAsync("/api/g2p", new StringContent("{\"text\":\"Hello Daniel 24kHz\"}", Encoding.UTF8, "application/json"));
+        g2pResp.EnsureSuccessStatusCode();
+        string g2pJson = await g2pResp.Content.ReadAsStringAsync();
+        Assert(g2pJson.Contains("estimated_seconds", StringComparison.Ordinal), "G2P endpoint invalid");
+
+        // Binary WAV upload -> visualization + playable /api/audio/{token}
+        using var upReq = new HttpRequestMessage(HttpMethod.Post, "/api/audit/upload")
+        {
+            Content = new ByteArrayContent(wavBytes)
+        };
+        upReq.Headers.Add("X-File-Name", "probe.wav");
+        using var upResp = await http.SendAsync(upReq);
+        upResp.EnsureSuccessStatusCode();
+        using var upDoc = JsonDocument.Parse(await upResp.Content.ReadAsStringAsync());
+        string audioUrl = upDoc.RootElement.GetProperty("audio_url").GetString()!;
+        Assert(upDoc.RootElement.GetProperty("mel_rows").GetInt32() > 0, "Upload audit missing mel heatmap");
+
+        byte[] fetchedAudio = await http.GetByteArrayAsync(audioUrl);
+        Assert(fetchedAudio.Length == wavBytes.Length && fetchedAudio.AsSpan(0, 4).SequenceEqual("RIFF"u8), "Cached audio fetch failed");
+
+        // Malformed JSON must cleanly return 400 Bad Request (never crash/hang connection)
+        using var badResp = await http.PostAsync("/api/g2p", new StringContent("{bad json", Encoding.UTF8, "application/json"));
+        Assert(badResp.StatusCode == HttpStatusCode.BadRequest, $"Expected 400 on bad JSON, got {badResp.StatusCode}");
+    }
+
+    private static async Task TestApiServerOpenAiTtsAsync(string tempRoot)
+    {
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        string modelsJson = await http.GetStringAsync("/v1/models");
+        Assert(modelsJson.Contains("vocal-forge-default", StringComparison.Ordinal), "/v1/models missing default model");
+
+        var payload = JsonSerializer.Serialize(new
+        {
+            model = "vocal-forge-default",
+            voice = "default",
+            input = "Hello from Haven Vocal Forge!",
+            speed = 1.1,
+            pitch_semitones = 2
+        });
+        using var ttsResp = await http.PostAsync("/v1/audio/speech", new StringContent(payload, Encoding.UTF8, "application/json"));
+        ttsResp.EnsureSuccessStatusCode();
+        Assert(ttsResp.Content.Headers.ContentType?.MediaType == "audio/wav", "Expected audio/wav Content-Type from /v1/audio/speech");
+
+        byte[] wavBytes = await ttsResp.Content.ReadAsByteArrayAsync();
+        WavAudioData decoded = NativeWavCodec.DecodeWav(wavBytes);
+        Assert(decoded.SampleRate == 24000 && decoded.DurationSeconds > 0.3, $"Invalid OpenAI TTS WAV: {decoded.SampleRate}Hz {decoded.DurationSeconds:F2}s");
+    }
+
+    private static async Task TestApiServerJobsAndAuthAsync(string tempRoot)
+    {
+        string rawDir = Path.Combine(tempRoot, "job_raw");
+        string curatedDir = Path.Combine(tempRoot, "job_curated");
+        string modelDir = Path.Combine(tempRoot, "job_model");
+        Directory.CreateDirectory(rawDir);
+
+        NativeWavCodec.WriteWavPcm16(Path.Combine(rawDir, "clip1.wav"), SynthesizeHarmonicTone(24000, 1.5, 195f, 0.45f), 24000);
+        File.WriteAllText(Path.Combine(rawDir, "clip1.txt"), "Haven voice training clip.");
+
+        const string secret = "vf-test-secret-2026";
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot, apiKey: secret);
+        server.Start();
+
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        // Unauthenticated API request must fail closed with 401
+        using var unauth = await http.GetAsync("/api/doctor");
+        Assert(unauth.StatusCode == HttpStatusCode.Unauthorized, $"Expected 401 without API key, got {unauth.StatusCode}");
+
+        // Health stays accessible
+        using var health = await http.GetAsync("/api/health");
+        Assert(health.IsSuccessStatusCode, "/api/health should remain reachable");
+
+        http.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", secret);
+
+        // Kick off async curate job & await completion
+        using var curResp = await http.PostAsync("/api/curate", new StringContent(
+            JsonSerializer.Serialize(new { source_dir = rawDir, output_dir = curatedDir }), Encoding.UTF8, "application/json"));
+        curResp.EnsureSuccessStatusCode();
+        string curateJobId = JsonDocument.Parse(await curResp.Content.ReadAsStringAsync()).RootElement.GetProperty("job_id").GetString()!;
+
+        string curateStatus = await WaitForJobAsync(http, curateJobId);
+        Assert(curateStatus == "completed", $"Curate job failed with status={curateStatus}");
+
+        // Kick off async train job & verify preview_audio_url
+        using var trResp = await http.PostAsync("/api/train", new StringContent(
+            JsonSerializer.Serialize(new { dataset_dir = curatedDir, output_dir = modelDir, steps = 25, hidden_dim = 48 }), Encoding.UTF8, "application/json"));
+        trResp.EnsureSuccessStatusCode();
+        string trainJobId = JsonDocument.Parse(await trResp.Content.ReadAsStringAsync()).RootElement.GetProperty("job_id").GetString()!;
+
+        string trainStatus = await WaitForJobAsync(http, trainJobId);
+        Assert(trainStatus == "completed", $"Train job failed with status={trainStatus}");
+
+        using var jobDoc = JsonDocument.Parse(await http.GetStringAsync($"/api/jobs/{trainJobId}"));
+        string? previewUrl = jobDoc.RootElement.GetProperty("preview_audio_url").GetString();
+        Assert(!string.IsNullOrWhiteSpace(previewUrl), "Trained job missing preview_audio_url");
+    }
+
+    private static void TestMasteringMelodyAndVoiceConversion(string tempRoot)
+    {
+        // 1. Broadcast mastering removes DC offset & 25 Hz rumble and soft-limits peaks below 1.0
+        int sr = 24000;
+        float[] dirty = new float[sr];
+        for (int i = 0; i < sr; i++)
+            dirty[i] = 0.25f + 0.6f * MathF.Sin(2f * MathF.PI * 25f * i / sr) + 0.5f * MathF.Sin(2f * MathF.PI * 300f * i / sr);
+        float[] clean = VocalDspProfiler.ApplyBroadcastMastering(dirty, sr, 70f, -18.5f);
+        float meanDc = MathF.Abs(clean.Average());
+        float maxPeak = clean.Max(MathF.Abs);
+        Assert(meanDc < 0.01f && maxPeak <= 0.98f, $"Broadcast mastering failed: dc={meanDc:F4} peak={maxPeak:F3}");
+
+        // 2. Musical melody parser maps C4 -> C5 with smooth portamento
+        float[]? contour = VocalDspProfiler.ParseMelodyContour("C4:0.4 E4:0.4 G4:0.4 C5:0.6", 120);
+        Assert(contour != null && contour.Length == 120, "Melody parser returned empty contour");
+        Assert(contour![5] is > 250f and < 275f, $"Expected start near C4 (261.6Hz), got {contour[5]:F1}Hz");
+        Assert(contour[^5] is > 500f and < 540f, $"Expected end near C5 (523.3Hz), got {contour[^5]:F1}Hz");
+
+        // 3. Voice conversion with pitch shift (+5 st), formant shift (-2 st), vibrato & reference timbre transfer
+        float[] src = SynthesizeHarmonicTone(sr, 1.0, 200f, 0.45f);
+        float[] refSpk = SynthesizeHarmonicTone(sr, 1.0, 260f, 0.45f);
+        var srcWav = new WavAudioData(sr, 1, 16, 1, src);
+        var refWav = new WavAudioData(sr, 1, 16, 1, refSpk);
+
+        VoiceConversionResult conv = VocalDspProfiler.ConvertVoice(
+            srcWav,
+            new VoiceConversionOptions { PitchShiftSemitones = 5f, FormantShiftSemitones = -2f, VibratoDepthSemitones = 0.2f, TimbreBlend = 0.5f },
+            refWav);
+        Assert(conv.Audio.Length > sr * 0.7 && conv.OutputMedianF0Hz > conv.SourceMedianF0Hz * 1.20f,
+            $"Voice conversion pitch shift too small: {conv.SourceMedianF0Hz:F1} -> {conv.OutputMedianF0Hz:F1}");
+    }
+
+    private static void TestSyntheticDemoCorpusAndReferenceSynth(string tempRoot)
+    {
+        string demoRaw = Path.Combine(tempRoot, "demo_raw");
+        var (_, clipCount, speakers) = VocalDspProfiler.GenerateSyntheticDemoCorpus(demoRaw);
+        Assert(clipCount == 6 && speakers.Contains("ash") && speakers.Contains("daniel"), "Demo corpus generation mismatch");
+
+        string refPath = Path.Combine(demoRaw, "ash", "ash_01.wav");
+        Assert(File.Exists(refPath), "Demo ash_01.wav missing");
+
+        var model = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 16, hiddenDim: 48, melBins: 80, seed: 2026);
+        var (audio, mel, f0, phones) = model.SynthesizeAudio(
+            "Sovereign voice shining bright!",
+            new VocalSynthOptions
+            {
+                SpeakerId = "ash",
+                MelodyScore = "C4:0.4 E4:0.4 G4:0.6 C5:0.8",
+                FormantShiftSemitones = 1.5f,
+                CfgScale = 1.8f,
+                UseHeunOde = true,
+                ReferenceWavPath = refPath,
+                OdeSteps = 8,
+                GriffinLimIterations = 10
+            });
+        Assert(audio.Length > 12000 && mel.Length >= 24 && f0.Any(h => h > 450f) && phones.Contains("V OY S"),
+            "Melody + CFG + Reference timbre synthesis failed");
+    }
+
+    private static async Task TestApiServerV3RoutesAsync(string tempRoot)
+    {
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        // 1. /v1/audio/voices
+        string voicesJson = await http.GetStringAsync("/v1/audio/voices");
+        Assert(voicesJson.Contains("default", StringComparison.Ordinal), "/v1/audio/voices missing default");
+
+        // 2. /v1/audio/speech with raw PCM response_format + melody
+        using var pcmResp = await http.PostAsync("/v1/audio/speech", new StringContent(
+            JsonSerializer.Serialize(new { input = "PCM test.", response_format = "pcm", melody = "C4:0.4 G4:0.4", ode_steps = 6 }),
+            Encoding.UTF8, "application/json"));
+        pcmResp.EnsureSuccessStatusCode();
+        Assert(pcmResp.Content.Headers.ContentType?.MediaType == "audio/pcm", "Expected audio/pcm Content-Type");
+        byte[] pcmBytes = await pcmResp.Content.ReadAsByteArrayAsync();
+        Assert(pcmBytes.Length > 4000 && pcmBytes.Length % 2 == 0, "Invalid raw PCM16 output");
+
+        // 3. /api/mic/save saves mastered WAV + .txt sidecar
+        byte[] wavBytes = NativeWavCodec.EncodeWavPcm16(SynthesizeHarmonicTone(24000, 0.8, 220f, 0.4f), 24000);
+        using var micReq = new HttpRequestMessage(HttpMethod.Post, "/api/mic/save") { Content = new ByteArrayContent(wavBytes) };
+        micReq.Headers.Add("X-Speaker", "daniel");
+        micReq.Headers.Add("X-Transcript", Uri.EscapeDataString("Mic capture test line."));
+        using var micResp = await http.SendAsync(micReq);
+        micResp.EnsureSuccessStatusCode();
+        using var micDoc = JsonDocument.Parse(await micResp.Content.ReadAsStringAsync());
+        string savedWav = micDoc.RootElement.GetProperty("saved_wav").GetString()!;
+        Assert(File.Exists(savedWav) && File.Exists(Path.ChangeExtension(savedWav, ".txt")), "Mic save did not create .wav + .txt");
+
+        // 4. /api/convert/upload
+        using var vcReq = new HttpRequestMessage(HttpMethod.Post, "/api/convert/upload") { Content = new ByteArrayContent(wavBytes) };
+        vcReq.Headers.Add("X-Pitch", "4");
+        vcReq.Headers.Add("X-Formant", "-1.5");
+        using var vcResp = await http.SendAsync(vcReq);
+        vcResp.EnsureSuccessStatusCode();
+        using var vcDoc = JsonDocument.Parse(await vcResp.Content.ReadAsStringAsync());
+        Assert(vcDoc.RootElement.GetProperty("output_median_f0_hz").GetSingle() > 240f, "Convert upload did not shift pitch");
+
+        // 5. /api/haven/probe (loopback self-probe against Vocal Forge's own /api/health to avoid external deps)
+        using var probeResp = await http.PostAsync("/api/haven/probe", new StringContent(
+            JsonSerializer.Serialize(new { url = $"http://127.0.0.1:{server.Port}" }), Encoding.UTF8, "application/json"));
+        probeResp.EnsureSuccessStatusCode();
+        using var probeDoc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
+        Assert(probeDoc.RootElement.GetProperty("Reachable").GetBoolean(), "Haven probe against live HTTP endpoint should return Reachable=true");
+    }
+
+    private static async Task<string> WaitForJobAsync(HttpClient http, string jobId)
+    {
+        for (int i = 0; i < 60; i++)
+        {
+            using var doc = JsonDocument.Parse(await http.GetStringAsync($"/api/jobs/{jobId}"));
+            string status = doc.RootElement.GetProperty("status").GetString() ?? "";
+            if (status != "running") return status;
+            await Task.Delay(150);
+        }
+        return "timeout";
+    }
+}

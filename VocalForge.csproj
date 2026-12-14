@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework Condition="'$(OS)' == 'Windows_NT'">net10.0-windows</TargetFramework>
+    <TargetFramework Condition="'$(OS)' != 'Windows_NT'">net10.0</TargetFramework>
+    <UseWPF Condition="'$(OS)' == 'Windows_NT'">true</UseWPF>
+    <DefineConstants Condition="'$(OS)' == 'Windows_NT'">$(DefineConstants);VOCALFORGE_WINDOWS_UI</DefineConstants>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <EnableDefaultItems>false</EnableDefaultItems>
+    <AssemblyName>VocalForge.Launcher</AssemblyName>
+    <RootNamespace>VocalForge.Launcher</RootNamespace>
+    <ApplicationIcon>assets\vocal-forge.ico</ApplicationIcon>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="Program.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="VocalForge.Core\VocalForge.Core.csproj" />
+    <ProjectReference Include="VocalForge.Tests\VocalForge.Tests.csproj" />
+    <ProjectReference Include="VocalForge.App\VocalForge.App.csproj" Condition="'$(OS)' == 'Windows_NT'" />
+  </ItemGroup>
+
+</Project>

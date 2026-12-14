@@ -1,0 +1,27 @@
+Vocal Forge (vocal-forge)
+Copyright (C) 2026 Daniel Elliott / Barrer Software
+
+This software is multi-licensed under:
+- GNU Affero General Public License v3.0 (AGPLv3, see LICENSE)
+- Vocal Forge Commercial License (see COMMERCIAL_LICENSE.md)
+- Vocal Forge Resell, Marketplace & OEM Commercial License (see RESELL_COMMERCIAL_LICENSE.md)
+
+===============================================================================
+Third-Party Notices & Runtime Tool Separation
+===============================================================================
+
+1. Zero-NuGet .NET 10 Core
+   VocalForge.Core, VocalForge.Tests, and VocalForge.Launcher are implemented
+   using only the .NET 10 Base Class Library with zero bundled third-party NuGet
+   dependencies in the repository source tree.
+
+2. Optional External Runtime Tools (not redistributed in source tree)
+   Depending on user-invoked commands, Vocal Forge may generate optional scripts
+   targeting external third-party packages or services installed separately by
+   the end user, each governed by its own upstream license:
+   - PyTorch, safetensors & OpenXLA torch_xla (optional emitted CUDA/TPU training
+     kernel; native WAV I/O, VAD slicing, FFT/80-bin mel/F0 profiling, clean-room
+     G2P tokenization, Flow-Matching CPU trainer, and Griffin-Lim WAV synthesis
+     run 100% natively in .NET 10)
+   - haven-server-cs / Whisper / Piper / ffmpeg (optional user-configured external
+     transcription or MP3/M4A format transcode tooling)

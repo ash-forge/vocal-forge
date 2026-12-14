@@ -1,0 +1,1191 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Vocal Forge — Sovereign Voice, TTS &amp; Singing Timbre Studio</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0%25' stop-color='%2338bdf8'/%3E%3Cstop offset='100%25' stop-color='%23a78bfa'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='64' height='64' rx='16' fill='%23070a10'/%3E%3Crect x='14' y='26' width='6' height='12' rx='3' fill='url(%23g)'/%3E%3Crect x='24' y='16' width='6' height='32' rx='3' fill='url(%23g)'/%3E%3Crect x='34' y='12' width='6' height='40' rx='3' fill='url(%23g)'/%3E%3Crect x='44' y='22' width='6' height='20' rx='3' fill='url(%23g)'/%3E%3C/svg%3E" />
+<style>
+  :root {
+    color-scheme: dark;
+    --bg: #070a10;
+    --surface: #0f1522;
+    --surface2: #151e30;
+    --border: rgba(148, 163, 184, 0.16);
+    --accent: #38bdf8;
+    --accent2: #a78bfa;
+    --ok: #34d399;
+    --warn: #fbbf24;
+    --err: #f87171;
+    --text: #e2e8f0;
+    --muted: #94a3b8;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: radial-gradient(circle at 0% 0%, rgba(56,189,248,0.09), transparent 45%),
+                radial-gradient(circle at 100% 100%, rgba(167,139,250,0.09), transparent 45%),
+                var(--bg);
+    color: var(--text);
+    font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+    min-height: 100vh;
+    display: flex;
+  }
+  aside {
+    width: 252px;
+    flex-shrink: 0;
+    background: rgba(10, 14, 24, 0.94);
+    border-right: 1px solid var(--border);
+    padding: 20px 14px;
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+  }
+  .brand {
+    padding: 4px 10px 16px;
+    border-bottom: 1px solid var(--border);
+    margin-bottom: 10px;
+  }
+  .brand h1 { margin: 0; font-size: 1.15rem; letter-spacing: -0.02em; color: #f8fafc; display: flex; align-items: center; gap: 8px; }
+  .brand .ver { font-size: 0.7rem; padding: 2px 7px; border-radius: 999px; background: rgba(56,189,248,0.16); color: var(--accent); font-family: var(--mono); }
+  .brand p { margin: 6px 0 0; font-size: 0.76rem; color: var(--muted); }
+  .nav-btn {
+    width: 100%;
+    text-align: left;
+    background: transparent;
+    color: var(--muted);
+    border: 1px solid transparent;
+    border-radius: 10px;
+    padding: 10px 12px;
+    cursor: pointer;
+    font-size: 0.87rem;
+    font-weight: 500;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    transition: all 0.15s;
+  }
+  .nav-btn:hover { background: var(--surface); color: var(--text); }
+  .nav-btn.active { background: linear-gradient(135deg, rgba(56,189,248,0.16), rgba(167,139,250,0.14)); border-color: rgba(56,189,248,0.35); color: #fff; }
+  .sidebar-foot { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--border); font-size: 0.74rem; color: var(--muted); }
+  main { flex: 1; padding: 24px 30px; overflow-y: auto; max-width: 1320px; }
+  .tab { display: none; }
+  .tab.active { display: block; }
+  .card {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 20px;
+    margin-bottom: 18px;
+  }
+  .card h2, .card h3 { margin: 0 0 12px; font-weight: 600; color: #f8fafc; }
+  .card h2 { font-size: 1.18rem; }
+  .card h3 { font-size: 0.96rem; color: var(--accent); }
+  .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px; margin-bottom: 18px; }
+  .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 16px; }
+  .stat { background: var(--surface2); border: 1px solid var(--border); border-radius: 12px; padding: 14px 16px; }
+  .stat-k { font-size: 0.74rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.05em; }
+  .stat-v { font-size: 1.35rem; font-weight: 700; margin-top: 4px; color: #f8fafc; font-family: var(--mono); }
+  .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  .field { display: flex; flex-direction: column; gap: 5px; flex: 1; min-width: 170px; }
+  label { font-size: 0.78rem; color: var(--muted); font-weight: 500; }
+  input, select, textarea {
+    background: #0a0f1a;
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 12px;
+    font-size: 0.87rem;
+    font-family: inherit;
+  }
+  textarea { min-height: 70px; resize: vertical; }
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    text-decoration: none;
+    background: var(--surface2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    padding: 9px 15px;
+    font-size: 0.85rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s;
+  }
+  .btn:hover { border-color: rgba(56,189,248,0.5); color: #fff; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: linear-gradient(135deg, #0284c7, #7c3aed); border-color: transparent; color: #fff; }
+  .btn-ok { background: linear-gradient(135deg, #059669, #0284c7); border-color: transparent; color: #fff; }
+  .btn-danger { background: rgba(248,113,113,0.18); border-color: rgba(248,113,113,0.45); color: #fecaca; }
+  .bp-card { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+  .bp-card:hover { border-color: rgba(56,189,248,0.45); }
+  .bp-card.selected { border-color: var(--accent); background: linear-gradient(135deg, rgba(56,189,248,0.12), rgba(167,139,250,0.08)); }
+  code { background: rgba(148,163,184,0.12); color: #bae6fd; padding: 1px 6px; border-radius: 5px; font-family: var(--mono); font-size: 0.82em; }
+  .badge { display: inline-block; font-size: 0.72rem; padding: 3px 9px; border-radius: 999px; font-family: var(--mono); }
+  .b-ok { background: rgba(52,211,153,0.16); color: var(--ok); }
+  .b-warn { background: rgba(251,191,36,0.16); color: var(--warn); }
+  .b-err { background: rgba(248,113,113,0.16); color: var(--err); }
+  .b-info { background: rgba(56,189,248,0.16); color: var(--accent); }
+  pre {
+    background: #060911;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 13px;
+    overflow: auto;
+    font-family: var(--mono);
+    font-size: 0.8rem;
+    color: #bae6fd;
+    max-height: 300px;
+    margin: 10px 0 0;
+  }
+  #sy-phonemes, #vc-info { white-space: pre-wrap; word-break: break-word; }
+  canvas { width: 100%; background: #060911; border: 1px solid var(--border); border-radius: 10px; display: block; }
+  .dropzone {
+    border: 2px dashed rgba(56,189,248,0.35);
+    border-radius: 12px;
+    padding: 20px;
+    text-align: center;
+    cursor: pointer;
+    background: rgba(56,189,248,0.04);
+    margin-bottom: 12px;
+  }
+  .dropzone.over { border-color: var(--accent); background: rgba(56,189,248,0.12); }
+  .vu-track { height: 12px; background: #060911; border: 1px solid var(--border); border-radius: 999px; overflow: hidden; margin-top: 8px; }
+  .vu-fill { height: 100%; width: 0%; background: linear-gradient(90deg, #34d399, #38bdf8, #a78bfa, #f87171); transition: width 0.06s linear; }
+  .prompt-card { background: linear-gradient(135deg, rgba(56,189,248,0.08), rgba(167,139,250,0.08)); border: 1px solid rgba(56,189,248,0.28); border-radius: 12px; padding: 14px 16px; margin-bottom: 12px; font-size: 1.02rem; color: #f8fafc; }
+  table { width: 100%; border-collapse: collapse; font-size: 0.83rem; }
+  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-size: 0.74rem; text-transform: uppercase; }
+  .mono { font-family: var(--mono); }
+  .muted { color: var(--muted); font-size: 0.82rem; }
+  audio { width: 100%; margin-top: 10px; }
+  #toast {
+    position: fixed; right: 20px; bottom: 20px;
+    background: #0f172a; border: 1px solid var(--accent); color: #fff;
+    padding: 10px 16px; border-radius: 10px; font-size: 0.85rem;
+    display: none; z-index: 9999; box-shadow: 0 12px 30px rgba(0,0,0,0.45);
+  }
+  @media (max-width: 820px) {
+    body { flex-direction: column; }
+    aside { width: 100%; flex-direction: row; flex-wrap: wrap; border-right: none; border-bottom: 1px solid var(--border); }
+    .brand, .sidebar-foot { display: none; }
+    .nav-btn { width: auto; }
+    main { padding: 16px; }
+  }
+</style>
+</head>
+<body>
+<aside>
+  <div class="brand">
+    <h1>🎙️ Vocal Forge <span class="ver">v0.3.0</span></h1>
+    <p>Zero-NuGet .NET 10 Voice, TTS &amp; Singing Timbre Studio</p>
+  </div>
+  <button class="nav-btn active" data-tab="overview">⚡ Overview &amp; Jobs</button>
+  <button class="nav-btn" data-tab="mic">🎙️ Mic Capture Studio</button>
+  <button class="nav-btn" data-tab="audiolab">📊 Audio Lab &amp; Mel</button>
+  <button class="nav-btn" data-tab="foundry">🗂️ Dataset Foundry</button>
+  <button class="nav-btn" data-tab="train">🧠 Train &amp; Blueprint</button>
+  <button class="nav-btn" data-tab="synth">🎵 Synth, Singing &amp; VC</button>
+  <button class="nav-btn" data-tab="api">🔌 Haven &amp; OpenAI API</button>
+  <div class="sidebar-foot">
+    <div>Barrer Software · AGPLv3 | Commercial</div>
+    <div style="margin-top:6px;">
+      <input id="api-key-input" type="password" placeholder="Optional API key" style="width:100%;padding:6px 8px;font-size:0.76rem;" />
+    </div>
+  </div>
+</aside>
+
+<main>
+  <!-- Overview -->
+  <section id="tab-overview" class="tab active">
+    <div class="grid-4">
+      <div class="stat"><div class="stat-k">Runtime</div><div class="stat-v" id="st-rt">—</div></div>
+      <div class="stat"><div class="stat-k">SIMD Vector</div><div class="stat-v" id="st-simd">—</div></div>
+      <div class="stat"><div class="stat-k">G2P Inventory</div><div class="stat-v" id="st-g2p">—</div></div>
+      <div class="stat"><div class="stat-k">Checkpoints</div><div class="stat-v" id="st-ckpts">—</div></div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 style="margin:0;">Active &amp; Recent Studio Jobs</h2>
+        <div class="row">
+          <button class="btn btn-ok" id="btn-overview-demo-train">⚡ Quick Demo Train (2-Speaker VFMEL003)</button>
+          <button class="btn" id="btn-refresh-overview">↻ Refresh</button>
+        </div>
+      </div>
+      <table>
+        <thead><tr><th>Job ID</th><th>Kind</th><th>Status</th><th>Progress / Loss</th><th>Actions</th></tr></thead>
+        <tbody id="jobs-tbody"><tr><td colspan="5" class="muted">No background jobs yet.</td></tr></tbody>
+      </table>
+      <pre id="job-detail-log" style="display:none;"></pre>
+    </div>
+
+    <div class="card">
+      <h3>Discovered Checkpoints &amp; SafeTensors</h3>
+      <div id="ckpts-wrap" class="muted">Scanning workspace...</div>
+    </div>
+  </section>
+
+  <!-- Mic Capture Studio -->
+  <section id="tab-mic" class="tab">
+    <div class="card">
+      <h2>24 kHz Prompted Voice Capture Studio (Zero-Dep Web Audio → Dataset Foundry)</h2>
+      <p class="muted" style="margin-top:0;">Read each phonetically balanced prompt clearly into your mic. Recordings are mastered at 24 kHz PCM16 and saved directly as <code>recordings/&lt;speaker&gt;/*.wav</code> + <code>.txt</code> sidecar transcripts ready for Dataset Foundry.</p>
+
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Speaker Name</label><input id="mic-speaker" value="daniel" placeholder="e.g. daniel or ash" /></div>
+        <div class="field"><label>Save Corpus Folder (blank = workspace/recordings)</label><input id="mic-dir" placeholder="Leave blank for workspace\recordings" /></div>
+      </div>
+
+      <div class="prompt-card">
+        <div class="row" style="justify-content:space-between;margin-bottom:6px;">
+          <span class="badge b-info" id="mic-prompt-idx">Prompt 1 / 12</span>
+          <div class="row">
+            <button class="btn" style="padding:4px 10px;font-size:0.76rem;" id="btn-mic-prev">◀ Prev</button>
+            <button class="btn" style="padding:4px 10px;font-size:0.76rem;" id="btn-mic-next">Next ▶</button>
+          </div>
+        </div>
+        <textarea id="mic-transcript" style="width:100%;min-height:56px;"></textarea>
+      </div>
+
+      <div class="row">
+        <button class="btn btn-primary" id="btn-mic-rec">🎙️ Start Recording</button>
+        <button class="btn btn-danger" id="btn-mic-stop" disabled>⏹ Stop &amp; Save Clip</button>
+        <button class="btn" id="btn-mic-send-foundry">🗂️ Send Recordings to Foundry →</button>
+        <span id="mic-status" class="muted" style="margin-left:auto;">Mic idle.</span>
+      </div>
+      <div class="vu-track"><div id="mic-vu" class="vu-fill"></div></div>
+      <audio id="mic-player" controls style="display:none;"></audio>
+      <div id="mic-badges" class="row" style="margin-top:10px;"></div>
+      <div style="margin-top:10px;"><canvas id="mic-mel-canvas" width="900" height="120" style="display:none;"></canvas></div>
+    </div>
+
+    <div class="card">
+      <h3>Captured Session Clips</h3>
+      <div id="mic-clips-list" class="muted">No clips recorded in this session yet.</div>
+    </div>
+  </section>
+
+  <!-- Audio Lab -->
+  <section id="tab-audiolab" class="tab">
+    <div class="card">
+      <h2>Audio Hygiene Profiler, Waveform &amp; 80-Bin Mel Spectrogram</h2>
+      <div id="wav-dropzone" class="dropzone">
+        <strong>Drop a .WAV file here</strong> or click to select (PCM 8/16/24/32-bit or Float32, up to 32 MB)
+        <input id="wav-file-input" type="file" accept=".wav,audio/wav" style="display:none;" />
+      </div>
+      <div class="row">
+        <div class="field"><label>Or audit a local .wav path on host</label><input id="audit-path" placeholder="C:\audio\sample.wav" /></div>
+        <button class="btn btn-primary" id="btn-audit-path" style="align-self:flex-end;">Analyze Path</button>
+      </div>
+      <div id="audit-badges" class="row" style="margin-top:14px;"></div>
+      <audio id="audit-player" controls style="display:none;"></audio>
+    </div>
+
+    <div class="grid-2">
+      <div class="card">
+        <h3>Waveform &amp; Energy Envelope</h3>
+        <canvas id="wf-canvas" width="640" height="170"></canvas>
+      </div>
+      <div class="card">
+        <h3>80-Bin Slaney Log-Mel &amp; F0 Pitch Contour</h3>
+        <canvas id="mel-canvas" width="640" height="170"></canvas>
+      </div>
+    </div>
+    <div class="card">
+      <h3>Detailed DSP Telemetry</h3>
+      <pre id="audit-json">Upload or select a WAV clip to inspect SNR, RMS/Peak dBFS, DC offset, clipping, F0 pitch &amp; mel frames.</pre>
+    </div>
+  </section>
+
+  <!-- Dataset Foundry -->
+  <section id="tab-foundry" class="tab">
+    <div class="card">
+      <h2>Voice Dataset Foundry (VAD Slicer, Anti-Aliased 24 kHz, Multi-Speaker &amp; Tar Shards)</h2>
+      <p class="muted" style="margin-top:0;">Place speaker recordings in subfolders (e.g. <code>raw/ash/*.wav</code>, <code>raw/daniel/*.wav</code>) for automatic multi-speaker tagging.</p>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Source Audio Directory</label><input id="fd-src" placeholder="C:\datasets\raw_voice" /></div>
+        <div class="field"><label>Curated Output Directory</label><input id="fd-dst" placeholder="C:\datasets\curated_24k" /></div>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Min Clip (sec)</label><input id="fd-min" type="number" step="0.1" value="1.2" /></div>
+        <div class="field"><label>Max Clip (sec)</label><input id="fd-max" type="number" step="0.5" value="12.0" /></div>
+        <div class="field"><label>Silence Threshold (dBFS)</label><input id="fd-sil" type="number" step="1" value="-38" /></div>
+        <div class="field"><label>Min SNR Filter (dB)</label><input id="fd-snr" type="number" step="1" value="12" /></div>
+      </div>
+      <div class="row" style="margin-bottom:14px;">
+        <div class="field"><label>Optional Haven / Whisper Transcribe URL</label><input id="fd-asr-url" placeholder="http://127.0.0.1:18799/api/voice/transcribe" /></div>
+        <div class="field"><label>Default Speaker Override (optional)</label><input id="fd-spk" placeholder="auto from subfolder" /></div>
+      </div>
+      <div class="row">
+        <label style="display:flex;align-items:center;gap:6px;"><input id="fd-tar" type="checkbox" checked style="width:auto;" /> Pack POSIX ustar .tar shard</label>
+        <label style="display:flex;align-items:center;gap:6px;"><input id="fd-enfsnr" type="checkbox" style="width:auto;" /> Reject clips below Min SNR</label>
+        <button class="btn btn-primary" id="btn-curate">🚀 Start Dataset Curation</button>
+      </div>
+      <pre id="foundry-out">Ready.</pre>
+    </div>
+  </section>
+
+  <!-- Train & Blueprint -->
+  <section id="tab-train" class="tab">
+    <div class="grid-2">
+      <div class="card">
+        <h2>Native Zero-Python Rectified Flow Trainer (VFMEL003)</h2>
+        <div class="field" style="margin-bottom:10px;"><label>Curated Dataset Directory (contains manifest.jsonl)</label><input id="tr-data" placeholder="C:\datasets\curated_24k" /></div>
+        <div class="field" style="margin-bottom:10px;"><label>Output Checkpoint Directory</label><input id="tr-out" placeholder="C:\models\my_voice" /></div>
+        <div class="row" style="margin-bottom:10px;">
+          <div class="field"><label>Steps</label><input id="tr-steps" type="number" value="120" min="10" max="20000" /></div>
+          <div class="field"><label>Learning Rate</label><input id="tr-lr" type="number" step="0.0005" value="0.003" /></div>
+          <div class="field"><label>Hidden Dim</label><input id="tr-hid" type="number" value="128" min="32" max="512" /></div>
+        </div>
+        <div class="field" style="margin-bottom:12px;"><label>Resume from .vfckpt (optional)</label><input id="tr-resume" placeholder="Leave blank for fresh weights" /></div>
+        <div class="row">
+          <button class="btn btn-primary" id="btn-train">⚡ Train Natively on CPU (SIMD)</button>
+          <button class="btn btn-ok" id="btn-demo-train">🧪 Quick Demo Train</button>
+          <button class="btn" id="btn-emit-kernel">🐍 Emit CUDA / TPU Kernel (Haven Voice)</button>
+        </div>
+        <div id="tr-status" class="muted" style="margin-top:10px;">Idle.</div>
+        <audio id="tr-preview" controls style="display:none;"></audio>
+      </div>
+
+      <div class="card">
+        <h3>Live Flow-Matching Loss Curve (2-Layer Residual + CFG + AdamW)</h3>
+        <canvas id="loss-canvas" width="600" height="220"></canvas>
+        <pre id="tr-log" style="max-height:150px;">Start a native training run (or click Quick Demo Train) to stream live Flow-Loss telemetry.</pre>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Architecture Blueprints &amp; VRAM / GFLOPs Planner</h3>
+      <div id="bp-grid" class="grid-4">Loading presets...</div>
+    </div>
+  </section>
+
+  <!-- Voice Synth, Singing & Voice Conversion -->
+  <section id="tab-synth" class="tab">
+    <div class="card">
+      <h2>Voice Synthesis, Singing Melody &amp; Timbre Lab</h2>
+      <div class="field" style="margin-bottom:12px;">
+        <label>Text / Lyrics Prompt (numbers, units &amp; contractions normalized automatically)</label>
+        <textarea id="sy-text">Hello Daniel, Haven Vocal Forge is online at 24kHz!</textarea>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Checkpoint (.vfckpt)</label><select id="sy-ckpt"><option value="">Auto / Default Model</option></select></div>
+        <div class="field"><label>Speaker Voice</label><input id="sy-spk" value="default" list="sy-spk-list" /><datalist id="sy-spk-list"><option value="default"></option></datalist></div>
+        <div class="field"><label>Vocoder</label>
+          <select id="sy-voc">
+            <option value="HarmonicPlusNoise">Harmonic-Plus-Noise (Pitch &amp; Formant)</option>
+            <option value="FastGriffinLim">Fast Griffin-Lim (Momentum 0.99)</option>
+          </select>
+        </div>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Speed: <span id="sy-speed-lbl">1.00x</span></label><input id="sy-speed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" /></div>
+        <div class="field"><label>Pitch Shift: <span id="sy-pitch-lbl">0 st</span></label><input id="sy-pitch" type="range" min="-12" max="12" step="1" value="0" /></div>
+        <div class="field"><label>Formant Shift: <span id="sy-formant-lbl">0.0 st</span></label><input id="sy-formant" type="range" min="-6" max="6" step="0.5" value="0" /></div>
+        <div class="field"><label>Vibrato: <span id="sy-vib-lbl">0.14 st</span></label><input id="sy-vib" type="range" min="0" max="1.2" step="0.05" value="0.14" /></div>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>CFG Scale: <span id="sy-cfg-lbl">1.6x</span></label><input id="sy-cfg" type="range" min="1.0" max="3.5" step="0.1" value="1.6" /></div>
+        <div class="field"><label>ODE Steps (Heun 2nd-Order)</label><input id="sy-ode" type="number" value="14" min="4" max="48" /></div>
+        <div class="field"><label>Target F0 Hz (0 = auto)</label><input id="sy-f0" type="number" value="0" min="0" max="600" /></div>
+        <div class="field"><label>Reference Speaker .WAV (optional timbre tilt)</label><input id="sy-ref" placeholder="Optional path to speaker ref .wav" /></div>
+      </div>
+      <div class="row" style="margin-bottom:14px;">
+        <div class="field" style="flex:2;">
+          <label>Optional Singing Melody Score (notes like <code>C4:0.4 D4:0.4 E4:0.6 G4:0.8</code>)</label>
+          <input id="sy-melody" placeholder="Leave blank for natural speech intonation, or enter musical notes" />
+        </div>
+        <div class="row" style="align-self:flex-end;">
+          <button class="btn" style="padding:7px 11px;font-size:0.78rem;" data-action="melody-preset" data-notes="C4:0.4 E4:0.4 G4:0.5 C5:0.7 G4:0.5 E4:0.6">🎹 Arpeggio</button>
+          <button class="btn" style="padding:7px 11px;font-size:0.78rem;" data-action="melody-preset" data-notes="A3:0.5 C4:0.5 D4:0.6 E4:0.7 D4:0.5 C4:0.6 A3:0.8">🎶 Ballad</button>
+          <button class="btn" style="padding:7px 11px;font-size:0.78rem;" data-action="melody-preset" data-notes="">Clear</button>
+        </div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" id="btn-synth">▶ Synthesize Audio</button>
+        <button class="btn" id="btn-g2p-preview">🔤 Preview G2P Phonemes</button>
+        <a id="sy-dl" class="btn" style="display:none;" download="vocal_forge_synth.wav">⬇ Download WAV</a>
+        <span id="sy-demo-hint" class="badge b-warn" style="margin-left:auto;">⚠ Demo random weights — run Quick Demo Train or select a .vfckpt</span>
+      </div>
+      <audio id="sy-player" controls style="display:none;"></audio>
+      <div style="margin-top:14px;">
+        <canvas id="sy-mel-canvas" width="900" height="140" style="display:none;"></canvas>
+      </div>
+      <pre id="sy-phonemes">Click "Preview G2P Phonemes" or "Synthesize Audio".</pre>
+    </div>
+
+    <div class="card">
+      <h2>Voice-to-Voice Conversion, Pitch &amp; Formant Shifter</h2>
+      <p class="muted" style="margin-top:0;">Transform any existing vocal recording with independent pitch transposition, vocal-tract formant scaling (no chipmunking), singing vibrato, and optional target speaker timbre transfer.</p>
+      <div id="vc-dropzone" class="dropzone">
+        <strong>Drop source .WAV here to convert</strong> or click to choose a file
+        <input id="vc-file-input" type="file" accept=".wav,audio/wav" style="display:none;" />
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <div class="field"><label>Or local source .wav path</label><input id="vc-src" placeholder="C:\audio\source_vocal.wav" /></div>
+        <div class="field"><label>Optional reference target voice .wav (timbre transfer)</label><input id="vc-ref" placeholder="Leave blank for pure pitch/formant shift" /></div>
+      </div>
+      <div class="row" style="margin-bottom:14px;">
+        <div class="field"><label>Pitch Shift: <span id="vc-pitch-lbl">+4 st</span></label><input id="vc-pitch" type="range" min="-12" max="12" step="1" value="4" /></div>
+        <div class="field"><label>Formant Shift: <span id="vc-formant-lbl">0.0 st</span></label><input id="vc-formant" type="range" min="-6" max="6" step="0.5" value="0" /></div>
+        <div class="field"><label>Vibrato: <span id="vc-vib-lbl">0.20 st</span></label><input id="vc-vib" type="range" min="0" max="1.2" step="0.05" value="0.2" /></div>
+        <div class="field"><label>Timbre Blend: <span id="vc-blend-lbl">55%</span></label><input id="vc-blend" type="range" min="0" max="1" step="0.05" value="0.55" /></div>
+      </div>
+      <div class="row">
+        <button class="btn btn-primary" id="btn-vc-run">🎛️ Convert Voice</button>
+        <a id="vc-dl" class="btn" style="display:none;" download="vocal_forge_converted.wav">⬇ Download Converted WAV</a>
+      </div>
+      <audio id="vc-player" controls style="display:none;"></audio>
+      <div style="margin-top:12px;"><canvas id="vc-mel-canvas" width="900" height="130" style="display:none;"></canvas></div>
+      <pre id="vc-info">Upload or enter a source .WAV clip to shift pitch, formants, vibrato, or transfer vocal timbre.</pre>
+    </div>
+  </section>
+
+  <!-- API / Haven Integration -->
+  <section id="tab-api" class="tab">
+    <div class="card">
+      <h2>Live Haven Server CS Bridge</h2>
+      <p class="muted" style="margin-top:0;">Verify connectivity with a local or LAN <code>haven-server-cs</code> instance and wire Vocal Forge's OpenAI-compatible <code>/v1/audio/speech</code> endpoint directly as a sovereign TTS provider.</p>
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field"><label>Haven Server URL</label><input id="haven-url" value="http://127.0.0.1:18799" /></div>
+        <button class="btn btn-primary" id="btn-probe-haven" style="align-self:flex-end;">🔍 Probe Haven Server</button>
+      </div>
+      <div id="haven-probe-badges" class="row"></div>
+      <pre id="haven-probe-out">Click "Probe Haven Server" to test live health &amp; latency.</pre>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <h2 style="margin:0;">OpenAI-Compatible TTS &amp; Haven Server CS Snippets</h2>
+        <button class="btn" id="btn-copy-snippets">📋 Copy Snippets</button>
+      </div>
+      <p class="muted" style="margin-top:0;">Supports <code>audio/wav</code> and raw 24 kHz <code>audio/pcm</code> (<code>response_format: "pcm"</code>), multi-speaker <code>voice</code>, <code>pitch_semitones</code>, <code>formant_semitones</code>, and musical <code>melody</code> contours.</p>
+      <pre id="api-snippets"></pre>
+    </div>
+  </section>
+</main>
+
+<div id="toast"></div>
+
+<script>
+function escHtml(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+function toast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 3400);
+}
+function authHeaders(extra = {}) {
+  const k = document.getElementById('api-key-input')?.value?.trim();
+  return k ? { ...extra, Authorization: 'Bearer ' + k } : extra;
+}
+async function apiJson(url, opts = {}) {
+  const res = await fetch(url, { ...opts, headers: authHeaders(opts.headers || {}) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+// Navigation
+function switchTab(name) {
+  document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
+  if (name === 'overview') refreshOverview();
+  if (name === 'synth') refreshCheckpoints();
+}
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+});
+
+let activeTrainJobId = null;
+let jobPollTimer = null;
+let selectedBlueprintArch = 'HavenVoice';
+let discoveredCheckpoints = [];
+
+function formatArchLabel(name) {
+  return String(name || '')
+    .replace(/([a-z])([A-Z])/g, '$1 $2')
+    .replace(/\bLora\b/i, 'LoRA');
+}
+
+function updateSynthModelHints() {
+  const ckptPath = document.getElementById('sy-ckpt').value;
+  const hint = document.getElementById('sy-demo-hint');
+  if (hint) hint.style.display = ckptPath ? 'none' : 'inline-block';
+  const dl = document.getElementById('sy-spk-list');
+  const match = discoveredCheckpoints.find(c => c.FilePath === ckptPath);
+  const speakers = (match && Array.isArray(match.Speakers) && match.Speakers.length) ? match.Speakers : ['default'];
+  if (dl) dl.innerHTML = speakers.map(s => `<option value="${escHtml(s)}"></option>`).join('');
+  if (match && speakers.length && document.getElementById('sy-spk').value === 'default' && !speakers.includes('default')) {
+    document.getElementById('sy-spk').value = speakers[0];
+  }
+}
+
+async function refreshOverview() {
+  try {
+    const doc = await apiJson('/api/doctor');
+    document.getElementById('st-rt').textContent = '.NET ' + (doc.runtime || '10');
+    document.getElementById('st-simd').textContent = doc.simd_accelerated ? (doc.simd_lanes + 'x f32') : 'Scalar';
+    document.getElementById('st-g2p').textContent = (doc.g2p_tokens || 49) + ' phones';
+    document.getElementById('st-ckpts').textContent = String(doc.checkpoints_found ?? 0);
+  } catch (e) { toast('Doctor failed: ' + e.message); }
+  await refreshJobs();
+  await refreshCheckpoints();
+}
+
+async function refreshJobs() {
+  try {
+    const data = await apiJson('/api/jobs');
+    const jobs = data.jobs || [];
+    const tbody = document.getElementById('jobs-tbody');
+    if (!jobs.length) {
+      tbody.innerHTML = '<tr><td colspan="5" class="muted">No background jobs yet.</td></tr>';
+      return;
+    }
+    tbody.innerHTML = jobs.map(j => {
+      const badgeCls = j.status === 'completed' ? 'b-ok' : (j.status === 'failed' ? 'b-err' : (j.status === 'running' ? 'b-info' : 'b-warn'));
+      const prog = j.latest_metrics
+        ? `Step ${j.latest_metrics.Step}/${j.latest_metrics.TotalSteps} · Loss ${Number(j.latest_metrics.FlowLoss).toFixed(4)}`
+        : (j.error ? escHtml(j.error) : (j.status === 'completed' ? 'Done' : 'Running...'));
+      return `<tr>
+        <td class="mono">${escHtml(j.id)}</td>
+        <td>${escHtml(j.kind)}</td>
+        <td><span class="badge ${badgeCls}">${escHtml(j.status)}</span></td>
+        <td class="mono">${prog}</td>
+        <td>
+          <button class="btn" style="padding:4px 9px;font-size:0.76rem;" data-action="view-job" data-id="${escHtml(j.id)}">Logs</button>
+          ${j.status === 'running' ? `<button class="btn btn-danger" style="padding:4px 9px;font-size:0.76rem;" data-action="cancel-job" data-id="${escHtml(j.id)}">Cancel</button>` : ''}
+        </td>
+      </tr>`;
+    }).join('');
+
+    if (activeTrainJobId) {
+      const tj = jobs.find(x => x.id === activeTrainJobId);
+      if (tj) renderTrainJobState(tj);
+    }
+  } catch {}
+}
+
+async function refreshCheckpoints() {
+  try {
+    const data = await apiJson('/api/checkpoints');
+    const list = data.checkpoints || [];
+    discoveredCheckpoints = list;
+    const wrap = document.getElementById('ckpts-wrap');
+    const sel = document.getElementById('sy-ckpt');
+    const prev = sel.value;
+
+    sel.innerHTML = '<option value="">Auto / Default Model</option>' + list
+      .filter(c => c.FilePath.toLowerCase().endsWith('.vfckpt'))
+      .map(c => `<option value="${escHtml(c.FilePath)}">${escHtml(c.FilePath.split(/[\\/]/).pop())} (${escHtml(c.Format)} · ${(c.TotalParameters/1000).toFixed(1)}k)</option>`)
+      .join('');
+    if (prev && [...sel.options].some(o => o.value === prev)) sel.value = prev;
+    else if (!prev && sel.options.length > 1) sel.selectedIndex = 1;
+    updateSynthModelHints();
+
+    if (!list.length) {
+      wrap.innerHTML = '<span class="muted">No .vfckpt or .safetensors files in workspace yet. Run Quick Demo Train or train a voice in the Train tab!</span>';
+      return;
+    }
+    wrap.innerHTML = `<table><thead><tr><th>File</th><th>Format</th><th>Params</th><th>Speakers</th><th>SHA-256</th></tr></thead><tbody>` +
+      list.map(c => `<tr>
+        <td class="mono">${escHtml(c.FilePath.split(/[\\/]/).pop())}</td>
+        <td><span class="badge b-info">${escHtml(c.Format)}</span></td>
+        <td class="mono">${Number(c.TotalParameters || 0).toLocaleString()}</td>
+        <td>${escHtml((c.Speakers || []).join(', '))}</td>
+        <td class="mono muted">${escHtml((c.Sha256 || '').slice(0, 12))}</td>
+      </tr>`).join('') + '</tbody></table>';
+  } catch {}
+}
+
+async function loadBlueprints() {
+  try {
+    const list = await apiJson('/api/blueprint');
+    const grid = document.getElementById('bp-grid');
+    grid.innerHTML = list.map(item => {
+      const e = item.estimate, c = item.config;
+      const label = formatArchLabel(e.ArchitectureName);
+      const isSel = e.ArchitectureName === selectedBlueprintArch;
+      return `<div class="stat bp-card${isSel ? ' selected' : ''}" data-action="select-bp" data-arch="${escHtml(e.ArchitectureName)}" title="Click to select for CUDA / TPU kernel export">
+        <div class="stat-k">${escHtml(label)}</div>
+        <div class="stat-v">${(e.TotalParameters / 1e6).toFixed(1)}M</div>
+        <div class="muted" style="margin-top:6px;">
+          BF16: ${e.WeightsBf16Mb.toFixed(1)} MB · Q8: ${e.WeightsQ8Mb.toFixed(1)} MB<br/>
+          Train VRAM: ~${e.EstimatedTrainVramGb.toFixed(1)} GB · ${c.Layers}L / d=${c.HiddenDim}<br/>
+          <span class="badge b-info" style="margin-top:6px;">${escHtml(e.RecommendedTargetHardware)}</span>
+        </div>
+      </div>`;
+    }).join('');
+  } catch {}
+}
+
+// Drawing helpers
+function drawWaveform(canvas, mins, maxs) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  ctx.strokeStyle = 'rgba(148,163,184,0.2)';
+  ctx.beginPath(); ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2); ctx.stroke();
+  if (!mins || !mins.length) return;
+  const barW = w / mins.length;
+  ctx.fillStyle = '#38bdf8';
+  for (let i = 0; i < mins.length; i++) {
+    const y1 = (1 - maxs[i]) * 0.5 * h;
+    const y2 = (1 - mins[i]) * 0.5 * h;
+    ctx.fillRect(i * barW, y1, Math.max(1, barW - 0.5), Math.max(1, y2 - y1));
+  }
+}
+
+function drawMelHeatmap(canvas, rows, cols, b64, f0Contour) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!rows || !cols || !b64) return;
+  const bin = atob(b64);
+  const cw = w / cols, ch = h / rows;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const v = bin.charCodeAt(r * cols + c) / 255;
+      const rr = Math.floor(Math.min(255, v * 290));
+      const gg = Math.floor(Math.min(255, Math.pow(v, 1.8) * 230));
+      const bb = Math.floor(Math.min(255, 60 + v * 195));
+      ctx.fillStyle = `rgb(${rr},${gg},${bb})`;
+      ctx.fillRect(c * cw, h - (r + 1) * ch, Math.ceil(cw), Math.ceil(ch));
+    }
+  }
+  if (Array.isArray(f0Contour) && f0Contour.length > 1) {
+    ctx.strokeStyle = '#34d399';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    let pen = false;
+    for (let i = 0; i < f0Contour.length; i++) {
+      const hz = f0Contour[i];
+      if (hz > 50) {
+        const x = (i / (f0Contour.length - 1)) * w;
+        const y = h - Math.min(1, Math.max(0, (hz - 60) / 500)) * h;
+        if (!pen) { ctx.moveTo(x, y); pen = true; } else ctx.lineTo(x, y);
+      } else pen = false;
+    }
+    ctx.stroke();
+  }
+}
+
+function drawLossCurve(canvas, history) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  ctx.clearRect(0, 0, w, h);
+  if (!history || history.length < 2) return;
+  const minL = Math.min(...history), maxL = Math.max(...history);
+  const range = Math.max(maxL - minL, 1e-4);
+  ctx.strokeStyle = '#a78bfa';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i < history.length; i++) {
+    const x = 12 + (i / (history.length - 1)) * (w - 24);
+    const y = h - 16 - ((history[i] - minL) / range) * (h - 32);
+    if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+  }
+  ctx.stroke();
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '11px monospace';
+  ctx.fillText(`max ${maxL.toFixed(3)}`, 14, 14);
+  ctx.fillText(`min ${minL.toFixed(3)}`, 14, h - 4);
+}
+
+// ───────────────────── MIC CAPTURE STUDIO ─────────────────────
+const MIC_PROMPTS = [
+  "Hello Daniel, Haven Vocal Forge is online at twenty-four kilohertz.",
+  "Sovereign voice synthesis runs cleanly on local hardware with zero cloud fees.",
+  "The birch canoe slid smoothly over the bright silver planks at dawn.",
+  "She sells seashells and shimmering glass chimes beside the quiet ocean shore.",
+  "Pack my box with five dozen crisp copper cables and quartz clocks.",
+  "Warm autumn winds sweep across the golden valley while crickets sing softly.",
+  "Rectified flow matching captures natural cadence, breath, and harmonic warmth.",
+  "Two hundred fifty-six samples per frame give crisp vocal clarity and speed.",
+  "Can you hear the rising inflection when I ask a curious question?",
+  "Hold that steady singing note high and clear, then glide smoothly downward.",
+  "Zero NuGet dot net ten builds fast, deterministic binaries on every workstation.",
+  "Good night everyone, systems are green and ready for tomorrow's launch."
+];
+let micPromptIdx = 0;
+let micCtx = null, micStream = null, micProc = null, micSamples = [], micInputRate = 48000;
+let micSavedDir = '';
+let micCapturedClips = [];
+
+function renderMicPrompt() {
+  document.getElementById('mic-prompt-idx').textContent = `Prompt ${micPromptIdx + 1} / ${MIC_PROMPTS.length}`;
+  document.getElementById('mic-transcript').value = MIC_PROMPTS[micPromptIdx];
+}
+renderMicPrompt();
+document.getElementById('btn-mic-prev').addEventListener('click', () => { micPromptIdx = (micPromptIdx + MIC_PROMPTS.length - 1) % MIC_PROMPTS.length; renderMicPrompt(); });
+document.getElementById('btn-mic-next').addEventListener('click', () => { micPromptIdx = (micPromptIdx + 1) % MIC_PROMPTS.length; renderMicPrompt(); });
+
+function encodePcm16Wav(chunks, srcRate) {
+  let total = 0;
+  for (const c of chunks) total += c.length;
+  const mono = new Float32Array(total);
+  let off = 0;
+  for (const c of chunks) { mono.set(c, off); off += c.length; }
+  const buf = new ArrayBuffer(44 + mono.length * 2);
+  const dv = new DataView(buf);
+  const writeStr = (p, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(p + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF'); dv.setUint32(4, 36 + mono.length * 2, true);
+  writeStr(8, 'WAVE'); writeStr(12, 'fmt '); dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, srcRate, true); dv.setUint32(28, srcRate * 2, true);
+  dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  writeStr(36, 'data'); dv.setUint32(40, mono.length * 2, true);
+  for (let i = 0; i < mono.length; i++) {
+    const s = Math.max(-1, Math.min(1, mono[i]));
+    dv.setInt16(44 + i * 2, Math.round(s * 32767), true);
+  }
+  return buf;
+}
+
+document.getElementById('btn-mic-rec').addEventListener('click', async () => {
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Microphone API unavailable (requires localhost or HTTPS).');
+    micStream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+    micCtx = new (window.AudioContext || window.webkitAudioContext)();
+    micInputRate = micCtx.sampleRate || 48000;
+    const src = micCtx.createMediaStreamSource(micStream);
+    micProc = micCtx.createScriptProcessor(2048, 1, 1);
+    micSamples = [];
+    micProc.onaudioprocess = ev => {
+      const ch = ev.inputBuffer.getChannelData(0);
+      micSamples.push(new Float32Array(ch));
+      let sum = 0;
+      for (let i = 0; i < ch.length; i++) sum += ch[i] * ch[i];
+      const pct = Math.min(100, Math.sqrt(sum / ch.length) * 320);
+      document.getElementById('mic-vu').style.width = pct.toFixed(1) + '%';
+    };
+    src.connect(micProc);
+    micProc.connect(micCtx.destination);
+    document.getElementById('btn-mic-rec').disabled = true;
+    document.getElementById('btn-mic-stop').disabled = false;
+    document.getElementById('mic-status').textContent = `Recording live at ${micInputRate} Hz...`;
+  } catch (e) { toast('Mic error: ' + e.message); }
+});
+
+document.getElementById('btn-mic-stop').addEventListener('click', async () => {
+  document.getElementById('btn-mic-rec').disabled = false;
+  document.getElementById('btn-mic-stop').disabled = true;
+  document.getElementById('mic-vu').style.width = '0%';
+  try { micProc?.disconnect(); micStream?.getTracks().forEach(t => t.stop()); await micCtx?.close(); } catch {}
+  if (!micSamples.length) { document.getElementById('mic-status').textContent = 'No audio captured.'; return; }
+
+  try {
+    document.getElementById('mic-status').textContent = 'Mastering to 24 kHz & saving clip...';
+    const wavBuf = encodePcm16Wav(micSamples, micInputRate);
+    const spk = document.getElementById('mic-speaker').value.trim() || 'default';
+    const txt = document.getElementById('mic-transcript').value.trim();
+    const dir = document.getElementById('mic-dir').value.trim();
+    const hdrs = { 'Content-Type': 'audio/wav', 'X-Speaker': spk, 'X-Transcript': encodeURIComponent(txt) };
+    if (dir) hdrs['X-Dataset-Dir'] = encodeURIComponent(dir);
+
+    const res = await fetch('/api/mic/save', { method: 'POST', headers: authHeaders(hdrs), body: wavBuf });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+
+    micSavedDir = data.dataset_root || '';
+    micCapturedClips.unshift(data);
+    const pl = document.getElementById('mic-player');
+    pl.src = data.audio_url; pl.style.display = 'block';
+    const mc = document.getElementById('mic-mel-canvas');
+    mc.style.display = 'block';
+    drawMelHeatmap(mc, data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
+
+    const p = data.profile;
+    document.getElementById('mic-badges').innerHTML = [
+      `<span class="badge ${p.PassesHygiene ? 'b-ok' : 'b-warn'}">${p.PassesHygiene ? '✓ Hygiene Pass' : '⚠ Check Level'}</span>`,
+      `<span class="badge b-info">${p.DurationSeconds.toFixed(2)}s · SNR ${p.EstimatedSnrDb.toFixed(1)} dB</span>`,
+      `<span class="badge b-info">F0 ${p.MedianF0Hz.toFixed(1)} Hz</span>`
+    ].join('');
+    document.getElementById('mic-status').textContent = 'Saved -> ' + data.saved_wav;
+    document.getElementById('mic-clips-list').innerHTML = `<table><thead><tr><th>File</th><th>Speaker</th><th>Dur</th><th>SNR</th><th>Transcript</th></tr></thead><tbody>` +
+      micCapturedClips.map(c => `<tr><td class="mono">${escHtml(c.saved_wav.split(/[\\/]/).pop())}</td><td>${escHtml(c.speaker)}</td><td class="mono">${c.profile.DurationSeconds.toFixed(2)}s</td><td class="mono">${c.profile.EstimatedSnrDb.toFixed(1)} dB</td><td>${escHtml(c.transcript)}</td></tr>`).join('') + '</tbody></table>';
+    micPromptIdx = (micPromptIdx + 1) % MIC_PROMPTS.length;
+    renderMicPrompt();
+    toast('Clip saved & mastered at 24 kHz!');
+  } catch (e) { toast('Save error: ' + e.message); document.getElementById('mic-status').textContent = 'Error: ' + e.message; }
+});
+
+document.getElementById('btn-mic-send-foundry').addEventListener('click', () => {
+  const dir = micSavedDir || document.getElementById('mic-dir').value.trim();
+  if (dir) {
+    document.getElementById('fd-src').value = dir;
+    document.getElementById('fd-dst').value = dir.replace(/[\\/]+$/, '') + '_curated_24k';
+  }
+  switchTab('foundry');
+  toast('Dataset Foundry prefilled with recordings folder!');
+});
+
+// ───────────────────── AUDIO LAB ─────────────────────
+function renderAuditResult(data) {
+  const p = data.profile;
+  document.getElementById('audit-json').textContent = JSON.stringify(p, null, 2);
+  const badges = [
+    `<span class="badge ${p.PassesHygiene ? 'b-ok' : 'b-warn'}">${p.PassesHygiene ? '✓ Hygiene Pass' : '⚠ Warnings: ' + p.Warnings.length}</span>`,
+    `<span class="badge b-info">${p.SampleRate} Hz · ${p.OriginalChannels}ch · ${p.BitsPerSample}-bit</span>`,
+    `<span class="badge b-info">Duration ${p.DurationSeconds.toFixed(2)}s</span>`,
+    `<span class="badge b-info">SNR ${p.EstimatedSnrDb.toFixed(1)} dB</span>`,
+    `<span class="badge b-info">F0 ${p.MedianF0Hz.toFixed(1)} Hz (${Math.round(p.VoicedRatio * 100)}% voiced)</span>`,
+    `<span class="badge ${p.ClippedSamples > 0 ? 'b-err' : 'b-ok'}">Clipped: ${p.ClippedSamples}</span>`
+  ];
+  document.getElementById('audit-badges').innerHTML = badges.join('');
+  drawWaveform(document.getElementById('wf-canvas'), data.waveform_min, data.waveform_max);
+  drawMelHeatmap(document.getElementById('mel-canvas'), data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
+  const pl = document.getElementById('audit-player');
+  if (data.audio_url) { pl.src = data.audio_url; pl.style.display = 'block'; }
+}
+
+const dz = document.getElementById('wav-dropzone');
+const fi = document.getElementById('wav-file-input');
+dz.addEventListener('click', () => fi.click());
+dz.addEventListener('dragover', e => { e.preventDefault(); dz.classList.add('over'); });
+dz.addEventListener('dragleave', () => dz.classList.remove('over'));
+dz.addEventListener('drop', async e => {
+  e.preventDefault(); dz.classList.remove('over');
+  if (e.dataTransfer.files[0]) await uploadWavForAudit(e.dataTransfer.files[0]);
+});
+fi.addEventListener('change', async () => { if (fi.files[0]) await uploadWavForAudit(fi.files[0]); });
+
+async function uploadWavForAudit(file) {
+  try {
+    toast('Analyzing ' + file.name + '...');
+    const buf = await file.arrayBuffer();
+    const res = await fetch('/api/audit/upload', {
+      method: 'POST',
+      headers: authHeaders({ 'Content-Type': 'audio/wav', 'X-File-Name': file.name }),
+      body: buf
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    renderAuditResult(data);
+    toast('Audio audit complete!');
+  } catch (e) { toast('Audit error: ' + e.message); }
+}
+
+document.getElementById('btn-audit-path').addEventListener('click', async () => {
+  try {
+    const path = document.getElementById('audit-path').value.trim();
+    const data = await apiJson('/api/audit', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path, visualize: true })
+    });
+    renderAuditResult(data);
+  } catch (e) { toast(e.message); }
+});
+
+// ───────────────────── DATASET FOUNDRY ─────────────────────
+document.getElementById('btn-curate').addEventListener('click', async () => {
+  try {
+    const body = {
+      source_dir: document.getElementById('fd-src').value.trim(),
+      output_dir: document.getElementById('fd-dst').value.trim(),
+      min_clip_sec: parseFloat(document.getElementById('fd-min').value) || 1.2,
+      max_clip_sec: parseFloat(document.getElementById('fd-max').value) || 12.0,
+      silence_threshold_dbfs: parseFloat(document.getElementById('fd-sil').value) || -38,
+      min_snr_db: parseFloat(document.getElementById('fd-snr').value) || 12,
+      pack_tar: document.getElementById('fd-tar').checked,
+      enforce_min_snr: document.getElementById('fd-enfsnr').checked,
+      default_speaker: document.getElementById('fd-spk').value.trim() || null,
+      transcribe_url: document.getElementById('fd-asr-url').value.trim() || null
+    };
+    const data = await apiJson('/api/curate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    document.getElementById('foundry-out').textContent = JSON.stringify(data, null, 2);
+    toast('Dataset curation job started: ' + data.job_id);
+    ensureJobPolling();
+  } catch (e) { toast(e.message); }
+});
+
+// ───────────────────── TRAINING & DEMO TRAIN ─────────────────────
+function renderTrainJobState(job) {
+  const m = job.latest_metrics;
+  document.getElementById('tr-status').textContent = m
+    ? `Job ${job.id} [${job.status}] · Step ${m.Step}/${m.TotalSteps} · FlowLoss=${Number(m.FlowLoss).toFixed(4)} · LR=${Number(m.LearningRate).toFixed(5)}`
+    : `Job ${job.id} [${job.status}]`;
+  drawLossCurve(document.getElementById('loss-canvas'), job.loss_history || []);
+  document.getElementById('tr-log').textContent = (job.logs || []).join('\n');
+  if (job.preview_audio_url) {
+    const pl = document.getElementById('tr-preview');
+    if (pl.dataset.loaded !== job.preview_audio_url) {
+      pl.src = job.preview_audio_url;
+      pl.dataset.loaded = job.preview_audio_url;
+      pl.style.display = 'block';
+    }
+  }
+}
+
+function ensureJobPolling() {
+  if (jobPollTimer) return;
+  jobPollTimer = setInterval(async () => {
+    await refreshJobs();
+    try {
+      const data = await apiJson('/api/jobs');
+      const anyRunning = (data.jobs || []).some(j => j.status === 'running');
+      if (!anyRunning) {
+        clearInterval(jobPollTimer);
+        jobPollTimer = null;
+        await refreshCheckpoints();
+        await refreshOverview();
+      }
+    } catch {}
+  }, 750);
+}
+
+async function launchQuickDemoTrain() {
+  try {
+    const data = await apiJson('/api/demo-train', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ steps: 80, hidden_dim: 96 })
+    });
+    activeTrainJobId = data.job_id;
+    switchTab('train');
+    toast('Quick Demo Train started (ash & daniel VFMEL003): ' + data.job_id);
+    ensureJobPolling();
+  } catch (e) { toast('Demo train error: ' + e.message); }
+}
+document.getElementById('btn-demo-train').addEventListener('click', launchQuickDemoTrain);
+document.getElementById('btn-overview-demo-train').addEventListener('click', launchQuickDemoTrain);
+
+document.getElementById('btn-train').addEventListener('click', async () => {
+  try {
+    const body = {
+      dataset_dir: document.getElementById('tr-data').value.trim(),
+      output_dir: document.getElementById('tr-out').value.trim(),
+      steps: parseInt(document.getElementById('tr-steps').value, 10) || 120,
+      learning_rate: parseFloat(document.getElementById('tr-lr').value) || 0.003,
+      hidden_dim: parseInt(document.getElementById('tr-hid').value, 10) || 128,
+      resume_checkpoint: document.getElementById('tr-resume').value.trim() || null
+    };
+    const data = await apiJson('/api/train', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    activeTrainJobId = data.job_id;
+    toast('Native SIMD VFMEL003 training started: ' + data.job_id);
+    ensureJobPolling();
+  } catch (e) { toast(e.message); }
+});
+
+document.getElementById('btn-emit-kernel').addEventListener('click', async () => {
+  try {
+    const data = await apiJson('/api/emit-kernel', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        architecture: selectedBlueprintArch,
+        dataset_dir: document.getElementById('tr-data').value.trim() || undefined,
+        output_dir: document.getElementById('tr-out').value.trim() || undefined
+      })
+    });
+    toast('Emitted ' + formatArchLabel(selectedBlueprintArch) + ' kernel: ' + data.path);
+    document.getElementById('tr-log').textContent = 'Emitted CUDA / Cloud TPU PyTorch DiT kernel (' + formatArchLabel(selectedBlueprintArch) + '):\n' + data.path;
+  } catch (e) { toast(e.message); }
+});
+
+// ───────────────────── SYNTH, SINGING & VOICE CONVERT ─────────────────────
+document.getElementById('sy-ckpt').addEventListener('change', updateSynthModelHints);
+document.getElementById('sy-speed').addEventListener('input', e => { document.getElementById('sy-speed-lbl').textContent = Number(e.target.value).toFixed(2) + 'x'; });
+document.getElementById('sy-pitch').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('sy-pitch-lbl').textContent = (v > 0 ? '+' : '') + v + ' st'; });
+document.getElementById('sy-formant').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('sy-formant-lbl').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' st'; });
+document.getElementById('sy-vib').addEventListener('input', e => { document.getElementById('sy-vib-lbl').textContent = Number(e.target.value).toFixed(2) + ' st'; });
+document.getElementById('sy-cfg').addEventListener('input', e => { document.getElementById('sy-cfg-lbl').textContent = Number(e.target.value).toFixed(1) + 'x'; });
+
+document.getElementById('vc-pitch').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('vc-pitch-lbl').textContent = (v > 0 ? '+' : '') + v + ' st'; });
+document.getElementById('vc-formant').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('vc-formant-lbl').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' st'; });
+document.getElementById('vc-vib').addEventListener('input', e => { document.getElementById('vc-vib-lbl').textContent = Number(e.target.value).toFixed(2) + ' st'; });
+document.getElementById('vc-blend').addEventListener('input', e => { document.getElementById('vc-blend-lbl').textContent = Math.round(Number(e.target.value) * 100) + '%'; });
+
+document.getElementById('btn-g2p-preview').addEventListener('click', async () => {
+  try {
+    const data = await apiJson('/api/g2p', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: document.getElementById('sy-text').value,
+        speed: parseFloat(document.getElementById('sy-speed').value) || 1.0
+      })
+    });
+    document.getElementById('sy-phonemes').textContent = JSON.stringify(data, null, 2);
+  } catch (e) { toast(e.message); }
+});
+
+document.getElementById('btn-synth').addEventListener('click', async () => {
+  try {
+    toast('Synthesizing via Heun ODE + CFG...');
+    const data = await apiJson('/api/synth', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: document.getElementById('sy-text').value,
+        checkpoint: document.getElementById('sy-ckpt').value || null,
+        speaker: document.getElementById('sy-spk').value.trim() || 'default',
+        vocoder: document.getElementById('sy-voc').value,
+        speed: parseFloat(document.getElementById('sy-speed').value) || 1.0,
+        pitch_semitones: parseFloat(document.getElementById('sy-pitch').value) || 0,
+        formant_semitones: parseFloat(document.getElementById('sy-formant').value) || 0,
+        vibrato_depth: parseFloat(document.getElementById('sy-vib').value) || 0,
+        cfg_scale: parseFloat(document.getElementById('sy-cfg').value) || 1.6,
+        use_heun: true,
+        mastering: true,
+        melody: document.getElementById('sy-melody').value.trim() || null,
+        reference_wav: document.getElementById('sy-ref').value.trim() || null,
+        ode_steps: parseInt(document.getElementById('sy-ode').value, 10) || 14,
+        target_f0_hz: parseFloat(document.getElementById('sy-f0').value) || 0
+      })
+    });
+    const pl = document.getElementById('sy-player');
+    pl.src = data.audio_url; pl.style.display = 'block'; pl.play().catch(() => {});
+    const dl = document.getElementById('sy-dl');
+    dl.href = data.audio_url; dl.style.display = 'inline-flex';
+    const mc = document.getElementById('sy-mel-canvas');
+    mc.style.display = 'block';
+    drawMelHeatmap(mc, data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
+    document.getElementById('sy-phonemes').textContent = `Duration: ${data.duration_seconds}s · Vocoder: ${data.vocoder} · Speaker: ${data.speaker}\nPhonemes: ${data.phonemes}`;
+    toast('Synthesized ' + data.duration_seconds + 's audio!');
+  } catch (e) { toast('Synth error: ' + e.message); }
+});
+
+function renderVcResult(data) {
+  const pl = document.getElementById('vc-player');
+  pl.src = data.audio_url; pl.style.display = 'block'; pl.play().catch(() => {});
+  const dl = document.getElementById('vc-dl');
+  dl.href = data.audio_url; dl.style.display = 'inline-flex';
+  const mc = document.getElementById('vc-mel-canvas');
+  mc.style.display = 'block';
+  drawMelHeatmap(mc, data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
+  document.getElementById('vc-info').textContent = `Converted ${data.duration_seconds}s | Median F0: ${data.source_median_f0_hz} Hz → ${data.output_median_f0_hz} Hz | Pitch: ${data.pitch_semitones} st · Formant: ${data.formant_semitones} st`;
+}
+
+const vcdz = document.getElementById('vc-dropzone');
+const vcfi = document.getElementById('vc-file-input');
+vcdz.addEventListener('click', () => vcfi.click());
+vcdz.addEventListener('dragover', e => { e.preventDefault(); vcdz.classList.add('over'); });
+vcdz.addEventListener('dragleave', () => vcdz.classList.remove('over'));
+vcdz.addEventListener('drop', async e => { e.preventDefault(); vcdz.classList.remove('over'); if (e.dataTransfer.files[0]) await uploadWavForConvert(e.dataTransfer.files[0]); });
+vcfi.addEventListener('change', async () => { if (vcfi.files[0]) await uploadWavForConvert(vcfi.files[0]); });
+
+async function uploadWavForConvert(file) {
+  try {
+    toast('Converting ' + file.name + '...');
+    const buf = await file.arrayBuffer();
+    const hdrs = {
+      'Content-Type': 'audio/wav',
+      'X-Pitch': document.getElementById('vc-pitch').value,
+      'X-Formant': document.getElementById('vc-formant').value,
+      'X-Vibrato': document.getElementById('vc-vib').value,
+      'X-Timbre-Blend': document.getElementById('vc-blend').value
+    };
+    const ref = document.getElementById('vc-ref').value.trim();
+    if (ref) hdrs['X-Ref-Path'] = encodeURIComponent(ref);
+    const res = await fetch('/api/convert/upload', { method: 'POST', headers: authHeaders(hdrs), body: buf });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+    renderVcResult(data);
+    toast('Voice conversion complete!');
+  } catch (e) { toast('Convert error: ' + e.message); }
+}
+
+document.getElementById('btn-vc-run').addEventListener('click', async () => {
+  try {
+    toast('Running Voice Conversion & Formant Shift...');
+    const data = await apiJson('/api/convert', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        source_path: document.getElementById('vc-src').value.trim(),
+        reference_path: document.getElementById('vc-ref').value.trim() || null,
+        pitch_semitones: parseFloat(document.getElementById('vc-pitch').value) || 0,
+        formant_semitones: parseFloat(document.getElementById('vc-formant').value) || 0,
+        vibrato_depth: parseFloat(document.getElementById('vc-vib').value) || 0,
+        timbre_blend: parseFloat(document.getElementById('vc-blend').value) || 0.55,
+        mastering: true
+      })
+    });
+    renderVcResult(data);
+    toast('Voice conversion complete!');
+  } catch (e) { toast('Convert error: ' + e.message); }
+});
+
+// ───────────────────── HAVEN PROBE & DELEGATED ACTIONS ─────────────────────
+document.getElementById('btn-probe-haven').addEventListener('click', async () => {
+  try {
+    const url = document.getElementById('haven-url').value.trim() || 'http://127.0.0.1:18799';
+    const data = await apiJson('/api/haven/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url })
+    });
+    document.getElementById('haven-probe-badges').innerHTML = [
+      `<span class="badge ${data.Reachable ? 'b-ok' : 'b-warn'}">${data.Reachable ? '✓ Haven Reachable' : '⚠ Unreachable'}</span>`,
+      `<span class="badge b-info">HTTP ${data.StatusCode} · ${data.LatencyMs} ms</span>`
+    ].join('');
+    document.getElementById('haven-probe-out').textContent = JSON.stringify(data, null, 2);
+  } catch (e) { toast('Probe error: ' + e.message); }
+});
+
+document.addEventListener('click', async e => {
+  const btn = e.target.closest('[data-action]');
+  if (!btn) return;
+  const act = btn.dataset.action, id = btn.dataset.id;
+  if (act === 'view-job') {
+    try {
+      const j = await apiJson('/api/jobs/' + encodeURIComponent(id));
+      const pre = document.getElementById('job-detail-log');
+      pre.style.display = 'block';
+      pre.textContent = JSON.stringify(j, null, 2);
+    } catch (err) { toast(err.message); }
+  } else if (act === 'cancel-job') {
+    try {
+      await apiJson('/api/jobs/' + encodeURIComponent(id) + '/cancel', { method: 'POST' });
+      toast('Cancellation requested for ' + id);
+      refreshJobs();
+    } catch (err) { toast(err.message); }
+  } else if (act === 'select-bp') {
+    selectedBlueprintArch = btn.dataset.arch || 'HavenVoice';
+    document.querySelectorAll('.bp-card').forEach(c => c.classList.toggle('selected', c.dataset.arch === selectedBlueprintArch));
+    document.getElementById('btn-emit-kernel').textContent = '🐍 Emit CUDA / TPU Kernel (' + formatArchLabel(selectedBlueprintArch) + ')';
+    toast('Selected blueprint: ' + formatArchLabel(selectedBlueprintArch));
+  } else if (act === 'melody-preset') {
+    document.getElementById('sy-melody').value = btn.dataset.notes || '';
+  }
+});
+
+document.getElementById('btn-copy-snippets').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(document.getElementById('api-snippets').textContent);
+    toast('Copied API snippets to clipboard!');
+  } catch { toast('Clipboard access unavailable in this browser context.'); }
+});
+
+document.getElementById('btn-refresh-overview').addEventListener('click', refreshOverview);
+
+document.getElementById('api-snippets').textContent = `# 1. OpenAI-Compatible TTS (plug directly into haven-server-cs or any OpenAI client)
+curl -X POST ${location.origin}/v1/audio/speech \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"vocal-forge-default","voice":"ash","input":"Hello Daniel, Haven Vocal Forge online.","speed":1.0,"pitch_semitones":0,"formant_semitones":0,"response_format":"wav"}' \\
+  --output speech.wav
+
+# 2. Singing Synthesis with Musical Melody Contour
+curl -X POST ${location.origin}/v1/audio/speech \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"vocal-forge-default","voice":"ash","input":"Sovereign voice shining bright","melody":"C4:0.4 E4:0.4 G4:0.5 C5:0.8","vibrato_depth":0.25}' \\
+  --output singing.wav
+
+# 3. List Loaded Voice Checkpoints & Available Speaker Voices
+curl ${location.origin}/v1/models
+curl ${location.origin}/v1/audio/voices`;
+
+refreshOverview();
+loadBlueprints();
+</script>
+</body>
+</html>

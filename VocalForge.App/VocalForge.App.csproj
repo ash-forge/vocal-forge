@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <ItemGroup>
+    <ProjectReference Include="..\VocalForge.Core\VocalForge.Core.csproj" />
+  </ItemGroup>
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>VocalForge</AssemblyName>
+    <RootNamespace>VocalForge.App</RootNamespace>
+    <ApplicationIcon>..\assets\vocal-forge.ico</ApplicationIcon>
+    <ValidateExecutableReferencesMatchSelfContained>false</ValidateExecutableReferencesMatchSelfContained>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\assets\vocal-forge.ico" Link="Assets\vocal-forge.ico" />
+    <Resource Include="..\assets\vocal-forge-256.png" Link="Assets\vocal-forge-256.png" />
+  </ItemGroup>
+
+  <!-- Remove the referenced CLI apphost so VocalForge.exe is the sole executable in the Desktop Studio output folder -->
+  <Target Name="RemoveReferencedCliApphost" AfterTargets="Build">
+    <Delete Files="$(TargetDir)vocal-forge.exe" Condition="Exists('$(TargetDir)vocal-forge.exe')" />
+  </Target>
+
+</Project>

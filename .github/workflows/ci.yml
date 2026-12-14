@@ -1,0 +1,40 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  build-and-test-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build VocalForge Core, Tests & Launcher (Release)
+        run: dotnet build VocalForge.csproj -c Release
+      - name: Run Verification Suite via Root Launcher
+        run: dotnet run -c Release --no-build -- test
+      - name: Verify Emitted CUDA/TPU Python Kernels (All Presets)
+        run: |
+          TMP_DIR=$(mktemp -d)
+          for arch in TinyFlow HavenVoice SingingTimbreLora; do
+            dotnet run -c Release --no-build -- blueprint --arch "$arch" > /dev/null
+            dotnet run -c Release --no-build -- emit-kernel "$TMP_DIR" "$TMP_DIR/$arch" --arch "$arch"
+            python3 -m py_compile "$TMP_DIR/$arch/train_vocal_kernel.py"
+          done
+
+  build-and-test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build Full Solution including WPF Desktop Studio (Release)
+        run: dotnet build VocalForge.slnx -c Release
+      - name: Run Verification Suite via Root Launcher
+        run: dotnet run -c Release --no-build -- test
