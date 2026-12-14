@@ -139,7 +139,7 @@ public partial class MainWindow : Window
         string simd = ScalarMath.IsHardwareAccelerated ? $"SIMD {ScalarMath.SimdWidth}x f32" : "Scalar";
         RuntimeSubtitle.Text = $".NET {Environment.Version}\n{Environment.ProcessorCount} CPU Threads · {simd}\n{CleanRoomG2p.Inventory.Length} ARPAbet Phones · 24 kHz";
 
-        SelectNav("synth");
+        SelectNav("train");
         RenderMicPrompt();
         BuildBlueprintCards();
         StartEmbeddedServer();
@@ -266,17 +266,15 @@ public partial class MainWindow : Window
         ServerStatusText.Text = $"Studio API: {origin}/";
         ServerStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
         ApiSnippetsBox.Text =
-            $"# 1. OpenAI-Compatible TTS (plug directly into haven-server-cs or any OpenAI client)\n" +
-            $"curl -X POST {origin}/v1/audio/speech \\\n" +
-            $"  -H \"Content-Type: application/json\" \\\n" +
-            $"  -d '{{\"model\":\"vocal-forge-default\",\"voice\":\"default\",\"input\":\"Hello Daniel, Haven Vocal Forge online.\",\"speed\":1.0,\"pitch_semitones\":0}}' \\\n" +
-            $"  --output speech.wav\n\n" +
-            $"# 2. List loaded Voice Checkpoints\n" +
-            $"curl {origin}/v1/models\n\n" +
-            $"# 3. Clean-Room G2P Phoneme Encoding\n" +
-            $"curl -X POST {origin}/api/g2p \\\n" +
-            $"  -H \"Content-Type: application/json\" \\\n" +
-            $"  -d '{{\"text\":\"Haven AI Suite v2.1.3 running at 24kHz!\"}}'";
+            $"# 1. Initialize a From-Scratch Voice Model Project\n" +
+            $"vocal-forge init ./my_voice --name my_voice --arch HavenVoice\n\n" +
+            $"# 2. Curate raw audio (.wav/.m4a/.mp3/.flac) into 24 kHz shards\n" +
+            $"vocal-forge curate ./my_voice/raw_audio ./my_voice/dataset_24k\n\n" +
+            $"# 3. Train Acoustic DiT + Neural Vocoder (CPU SIMD or CUDA/TPU)\n" +
+            $"vocal-forge train ./my_voice/dataset_24k ./my_voice/out --steps 200\n" +
+            $"python ./my_voice/out/train_vocal_kernel.py --phase all --steps 2000 --vocoder-steps 1000 --tpu\n\n" +
+            $"# 4. Package portable HavenVoiceBundle .safetensors + GGUF v3 (Q8_0)\n" +
+            $"vocal-forge package ./my_voice/out/vocal_model.vfckpt ./my_voice/out/my_voice_bundle.safetensors --gguf ./my_voice/out/my_voice_q8_0.gguf --quant Q8_0";
     }
 
     private void OnOpenWebClick(object sender, RoutedEventArgs e)
@@ -505,18 +503,20 @@ public partial class MainWindow : Window
 
     private void OnRescanCheckpointsClick(object sender, RoutedEventArgs e) => RescanCheckpoints();
 
-    private void RescanCheckpoints()
+    private async void RescanCheckpoints()
     {
+        string workspace = Directory.GetCurrentDirectory();
+        CheckpointsBox.Text = $"Scanning {workspace} for .vfckpt, .safetensors & .gguf artifacts...";
         try
         {
-            var list = VocalCheckpointInspector.DiscoverCheckpoints(Directory.GetCurrentDirectory(), 48);
+            var list = await Task.Run(() => VocalCheckpointInspector.DiscoverCheckpoints(workspace, 48));
             if (list.Count == 0)
             {
-                CheckpointsBox.Text = $"Workspace: {Directory.GetCurrentDirectory()}\nNo .vfckpt or .safetensors checkpoints found yet. Train a voice in 'Train & Blueprints'!";
+                CheckpointsBox.Text = $"Workspace: {workspace}\nNo .vfckpt, .safetensors, or .gguf artifacts found yet. Create & train a model in '1. New Model & Train'!";
                 return;
             }
             var sb = new StringBuilder();
-            sb.AppendLine($"Workspace: {Directory.GetCurrentDirectory()} ({list.Count} checkpoints)\n");
+            sb.AppendLine($"Workspace: {workspace} ({list.Count} artifacts)\n");
             foreach (var c in list)
                 sb.AppendLine($"• {Path.GetFileName(c.FilePath)}  [{c.Format}]  {c.TotalParameters:N0} params  speakers=[{string.Join(", ", c.Speakers)}]  sha256={c.Sha256[..Math.Min(12, c.Sha256.Length)]}");
             CheckpointsBox.Text = sb.ToString();
@@ -847,6 +847,143 @@ public partial class MainWindow : Window
         _ => arch.ToString()
     };
 
+    private void OnBrowseProjectDir(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFolderDialog { Title = "Select New Voice Model Project Folder" };
+        if (dlg.ShowDialog() == true) ProjDirBox.Text = dlg.FolderName;
+    }
+
+    private void OnInitProjectClick(object sender, RoutedEventArgs e)
+    {
+        string dir = string.IsNullOrWhiteSpace(ProjDirBox.Text)
+            ? Path.Combine(Directory.GetCurrentDirectory(), string.IsNullOrWhiteSpace(ProjNameBox.Text) ? "my_voice_model" : ProjNameBox.Text.Trim())
+            : ProjDirBox.Text.Trim();
+        string name = string.IsNullOrWhiteSpace(ProjNameBox.Text) ? Path.GetFileName(dir) : ProjNameBox.Text.Trim();
+        try
+        {
+            var res = VocalBlueprint.InitProject(dir, name, _selectedArch);
+            ProjDirBox.Text = res.ProjectDir;
+            MicDirBox.Text = res.RawAudioDir;
+            FoundrySrcBox.Text = res.RawAudioDir;
+            FoundryDstBox.Text = res.CuratedDatasetDir;
+            TrainDataBox.Text = res.CuratedDatasetDir;
+            TrainOutBox.Text = res.ModelOutputDir;
+            PkgModelNameBox.Text = res.Config.ProjectName;
+            PkgOutStBox.Text = Path.Combine(res.ModelOutputDir, $"{res.Config.ProjectName}_bundle.safetensors");
+            PkgOutGgufBox.Text = Path.Combine(res.ModelOutputDir, $"{res.Config.ProjectName}-q8_0.gguf");
+            ProjInitStatusText.Text = $"✓ Initialized '{res.Config.ProjectName}' ({FormatArchTitle(res.Config.Architecture)}) -> {res.ProjectDir} | Kernel: {Path.GetFileName(res.KernelScriptPath)}";
+            ProjInitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            TrainLogBox.AppendText($"[Init] Project scaffold ready at {res.ProjectDir}\n  raw_audio: {res.RawAudioDir}\n  dataset:   {res.CuratedDatasetDir}\n  output:    {res.ModelOutputDir}\n  kernel:    {res.KernelScriptPath}\n");
+        }
+        catch (Exception ex)
+        {
+            ProjInitStatusText.Text = $"Init error: {ex.Message}";
+            ProjInitStatusText.Foreground = new SolidColorBrush(Color.FromRgb(248, 113, 113));
+        }
+    }
+
+    private void OnBrowsePkgInput(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Filter = "Voice Checkpoints (*.vfckpt;*.safetensors)|*.vfckpt;*.safetensors|All Files (*.*)|*.*" };
+        if (dlg.ShowDialog() == true)
+        {
+            PkgInputBox.Text = dlg.FileName;
+            if (string.IsNullOrWhiteSpace(PkgOutStBox.Text))
+                PkgOutStBox.Text = Path.Combine(Path.GetDirectoryName(dlg.FileName) ?? ".", Path.GetFileNameWithoutExtension(dlg.FileName) + "_bundle.safetensors");
+            if (string.IsNullOrWhiteSpace(PkgOutGgufBox.Text))
+                PkgOutGgufBox.Text = Path.ChangeExtension(PkgOutStBox.Text, ".gguf");
+        }
+    }
+
+    private void OnBrowsePkgVocoder(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Filter = "SafeTensors Vocoder (*.safetensors)|*.safetensors|All Files (*.*)|*.*" };
+        if (dlg.ShowDialog() == true) PkgVocoderBox.Text = dlg.FileName;
+    }
+
+    private void OnBrowsePkgOutSt(object sender, RoutedEventArgs e)
+    {
+        var dlg = new SaveFileDialog { Filter = "SafeTensors Voice Bundle (*.safetensors)|*.safetensors", FileName = $"{(string.IsNullOrWhiteSpace(PkgModelNameBox.Text) ? "haven_voice" : PkgModelNameBox.Text.Trim())}_bundle.safetensors" };
+        if (dlg.ShowDialog() == true)
+        {
+            PkgOutStBox.Text = dlg.FileName;
+            if (string.IsNullOrWhiteSpace(PkgOutGgufBox.Text))
+                PkgOutGgufBox.Text = Path.ChangeExtension(dlg.FileName, ".gguf");
+        }
+    }
+
+    private async void OnPackageModelClick(object sender, RoutedEventArgs e)
+    {
+        string inPath = PkgInputBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(inPath) || !File.Exists(inPath))
+        {
+            PkgOutputBox.Text = "Select an existing .vfckpt or .safetensors checkpoint first.";
+            return;
+        }
+        string outSt = string.IsNullOrWhiteSpace(PkgOutStBox.Text)
+            ? Path.Combine(Path.GetDirectoryName(inPath) ?? ".", Path.GetFileNameWithoutExtension(inPath) + "_bundle.safetensors")
+            : PkgOutStBox.Text.Trim();
+        string outGguf = string.IsNullOrWhiteSpace(PkgOutGgufBox.Text)
+            ? Path.ChangeExtension(outSt, ".gguf")
+            : PkgOutGgufBox.Text.Trim();
+        string precision = (PkgPrecisionCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "BF16";
+        string quantStr = (PkgGgufQuantCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "Q8_0";
+        var quant = Enum.TryParse<GgufQuantType>(quantStr, true, out var q) ? q : GgufQuantType.Q8_0;
+        string vocPath = PkgVocoderBox.Text.Trim();
+        string modelName = PkgModelNameBox.Text.Trim();
+
+        BtnPackageModel.IsEnabled = false;
+        PkgOutputBox.Text = $"Packaging HavenVoiceBundle ({precision}) + GGUF v3 ({quant})...\n";
+        try
+        {
+            var opts = new VoicePackageOptions
+            {
+                InputCheckpointPath = inPath,
+                OutputSafeTensorsPath = outSt,
+                VocoderCheckpointPath = string.IsNullOrWhiteSpace(vocPath) ? null : vocPath,
+                ModelName = string.IsNullOrWhiteSpace(modelName) ? null : modelName,
+                TargetPrecision = precision,
+                OutputGgufPath = outGguf,
+                GgufQuant = quant
+            };
+            var sum = await Task.Run(() => VoiceModelPackager.PackageModel(opts, line =>
+                Dispatcher.Invoke(() => { PkgOutputBox.AppendText(line + "\n"); PkgOutputBox.ScrollToEnd(); })));
+            PkgOutStBox.Text = sum.SafeTensorsPath;
+            if (!string.IsNullOrWhiteSpace(sum.GgufPath)) PkgOutGgufBox.Text = sum.GgufPath;
+            PkgOutputBox.AppendText("\n" + JsonSerializer.Serialize(sum, PrettyJson));
+            RescanCheckpoints();
+        }
+        catch (Exception ex)
+        {
+            PkgOutputBox.AppendText($"ERROR: {ex.Message}\n");
+        }
+        finally
+        {
+            BtnPackageModel.IsEnabled = true;
+        }
+    }
+
+    private void OnInspectPackagedClick(object sender, RoutedEventArgs e)
+    {
+        string target = !string.IsNullOrWhiteSpace(PkgOutGgufBox.Text) && File.Exists(PkgOutGgufBox.Text.Trim())
+            ? PkgOutGgufBox.Text.Trim()
+            : PkgOutStBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
+        {
+            PkgOutputBox.Text = "Package a model first (or enter a valid .safetensors / .gguf path).";
+            return;
+        }
+        try
+        {
+            var info = VocalCheckpointInspector.Inspect(target);
+            PkgOutputBox.Text = JsonSerializer.Serialize(info, PrettyJson);
+        }
+        catch (Exception ex)
+        {
+            PkgOutputBox.Text = $"Inspect error: {ex.Message}";
+        }
+    }
+
     private void OnBrowseTrainData(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "Select Curated Dataset Folder (manifest.jsonl)" };
@@ -943,6 +1080,7 @@ public partial class MainWindow : Window
             });
 
             SynthCkptBox.Text = summary.CheckpointPath;
+            PkgInputBox.Text = summary.CheckpointPath;
             if (_server != null) _server.DefaultCheckpointPath = summary.CheckpointPath;
             TrainStatusLabel.Text = $"Completed {summary.StepsCompleted} steps · BestLoss={summary.BestLoss:F4}";
             TrainLogBox.AppendText("\n" + JsonSerializer.Serialize(summary, PrettyJson) + "\n");

@@ -1,7 +1,7 @@
 <Window x:Class="VocalForge.App.MainWindow"
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="Vocal Forge — Sovereign Voice, TTS &amp; Singing Timbre Studio"
+        Title="Vocal Forge — From-Scratch Voice Model Creation Studio"
         Icon="pack://application:,,,/VocalForge;component/Assets/vocal-forge.ico"
         Width="1160" Height="660" MinWidth="880" MinHeight="560"
         WindowStartupLocation="CenterScreen"
@@ -482,7 +482,7 @@
             <!-- Main Workspace: Left Sidebar + Active Studio Panel -->
             <Grid Grid.Row="1">
                 <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="226" />
+                    <ColumnDefinition Width="248" />
                     <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
 
@@ -490,13 +490,13 @@
                 <Border Grid.Column="0" Background="{StaticResource BrushSidebarBg}" BorderBrush="#1C263B" BorderThickness="0,0,1,0" Padding="12,16">
                     <DockPanel>
                         <StackPanel DockPanel.Dock="Top">
-                            <TextBlock Text="STUDIO WORKSPACES" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="10,0,0,10" />
-                            <Button x:Name="NavAudio" Style="{StaticResource NavButtonStyle}" Content="📊  Audio Lab &amp; Mel" Click="OnNavClick" Tag="audio" />
-                            <Button x:Name="NavMic" Style="{StaticResource NavButtonStyle}" Content="🎙️  Mic &amp; Voice Convert" Click="OnNavClick" Tag="mic" />
-                            <Button x:Name="NavFoundry" Style="{StaticResource NavButtonStyle}" Content="🗂️  Dataset Foundry" Click="OnNavClick" Tag="foundry" />
-                            <Button x:Name="NavTrain" Style="{StaticResource NavButtonStyle}" Content="🧠  Train &amp; Blueprints" Click="OnNavClick" Tag="train" />
-                            <Button x:Name="NavSynth" Style="{StaticResource NavButtonStyle}" Content="🎵  Voice Synth &amp; Singing" Click="OnNavClick" Tag="synth" />
-                            <Button x:Name="NavServer" Style="{StaticResource NavButtonStyle}" Content="🔌  Haven &amp; OpenAI API" Click="OnNavClick" Tag="server" />
+                            <TextBlock Text="VOICE MODEL CREATION" FontSize="10" FontWeight="Bold" Foreground="#64748B" Margin="10,0,0,10" />
+                            <Button x:Name="NavTrain" Style="{StaticResource NavButtonStyle}" Content="🧬  1. New Model &amp; Train" Click="OnNavClick" Tag="train" />
+                            <Button x:Name="NavMic" Style="{StaticResource NavButtonStyle}" Content="🎙️  2. Mic Capture &amp; VC" Click="OnNavClick" Tag="mic" />
+                            <Button x:Name="NavAudio" Style="{StaticResource NavButtonStyle}" Content="📊  3. Audio Lab &amp; Range" Click="OnNavClick" Tag="audio" />
+                            <Button x:Name="NavFoundry" Style="{StaticResource NavButtonStyle}" Content="🗂️  4. Dataset Foundry" Click="OnNavClick" Tag="foundry" />
+                            <Button x:Name="NavSynth" Style="{StaticResource NavButtonStyle}" Content="🎧  5. Audition Checkpoint" Click="OnNavClick" Tag="synth" />
+                            <Button x:Name="NavServer" Style="{StaticResource NavButtonStyle}" Content="📦  6. Package &amp; Export GGUF" Click="OnNavClick" Tag="server" />
                         </StackPanel>
 
                         <Border DockPanel.Dock="Bottom" Background="#0F1522" BorderBrush="#1E293B" BorderThickness="1" CornerRadius="9" Padding="11,9" VerticalAlignment="Bottom">
@@ -516,7 +516,7 @@
                             <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                                 <StackPanel>
                                     <TextBlock Text="Audio Hygiene Profiler, Waveform &amp; 80-Bin Mel Spectrogram" FontSize="15.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,4" />
-                                    <TextBlock Text="Drop any .WAV file anywhere on this window or browse below (PCM 8/16/24/32-bit or Float32)." FontSize="12" Foreground="{StaticResource BrushMuted}" Margin="0,0,0,12" />
+                                    <TextBlock Text="Drop any audio file (.wav, .m4a, .mp3, .flac, .ogg) anywhere on this window or browse below." FontSize="12" Foreground="{StaticResource BrushMuted}" Margin="0,0,0,12" />
                                     <DockPanel>
                                         <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Analyze WAV" Margin="8,0,0,0" Click="OnAuditWavClick" />
                                         <Button DockPanel.Dock="Right" Content="▶ Play" Margin="8,0,0,0" Click="OnPlayAuditWavClick" />
@@ -778,9 +778,36 @@
                         </Border>
                     </ScrollViewer>
 
-                    <!-- PANEL 3: Train & Blueprints -->
+                    <!-- PANEL 3: New Model Project, Train & Blueprints -->
                     <ScrollViewer x:Name="PanelTrain" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
+                            <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
+                                <StackPanel>
+                                    <TextBlock Text="1. Create New From-Scratch Voice Model Project" FontSize="15.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,4" />
+                                    <TextBlock Text="Scaffolds raw_audio/, dataset_24k/, out/, vocal_project.vfproj.json, and a runnable PyTorch CUDA/TPU Acoustic DiT + Neural Vocoder script — then auto-wires all Studio steps." FontSize="12" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" Margin="0,0,0,10" />
+                                    <Grid Margin="0,0,0,8">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.2*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="2*" />
+                                            <ColumnDefinition Width="Auto" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Model Name" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="ProjNameBox" Text="haven-voice-custom" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Project Workspace Folder" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="ProjDirBox" Tag="C:\models\my_voice_model" />
+                                        </StackPanel>
+                                        <Button Grid.Column="3" Content="Browse..." VerticalAlignment="Bottom" Margin="8,0,0,0" Click="OnBrowseProjectDir" />
+                                        <Button Grid.Column="4" Style="{StaticResource PrimaryButton}" Content="🧬 Init Project" VerticalAlignment="Bottom" Margin="8,0,0,0" Click="OnInitProjectClick" />
+                                    </Grid>
+                                    <TextBlock x:Name="ProjInitStatusText" Text="Select a Blueprint preset below, choose a folder, and click 'Init Project' to begin creating a new voice model." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" />
+                                </StackPanel>
+                            </Border>
+
                             <Grid Margin="0,0,0,14">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
@@ -1061,40 +1088,112 @@
                         </StackPanel>
                     </ScrollViewer>
 
-                    <!-- PANEL 5: Haven & OpenAI API -->
+                    <!-- PANEL 5: Package & Export Portable Voice Models (.safetensors / GGUF v3) -->
                     <ScrollViewer x:Name="PanelServer" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
                         <StackPanel>
                             <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                                 <StackPanel>
-                                    <TextBlock Text="Live Haven Server CS Bridge Probe" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,6" />
-                                    <DockPanel Margin="0,0,0,8">
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="🔍 Probe Haven" Margin="8,0,0,0" Click="OnProbeHavenClick" />
-                                        <TextBox x:Name="HavenUrlBox" Text="http://127.0.0.1:18799" />
-                                    </DockPanel>
-                                    <TextBlock x:Name="HavenProbeStatusText" Text="Click 'Probe Haven' to test connectivity with haven-server-cs." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" />
+                                    <TextBlock Text="Package &amp; Export Portable Voice Model (HavenVoiceBundle .safetensors &amp; GGUF v3)" FontSize="15.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,4" />
+                                    <TextBlock Text="Streams your trained acoustic checkpoint (.vfckpt or .safetensors), optional trained neural vocoder, speaker roster, and Clean-Room G2P vocab into a portable HavenVoiceBundle .safetensors and native GGUF v3 file for external runtime engines." FontSize="12" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" Margin="0,0,0,10" />
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="*" />
+                                            <ColumnDefinition Width="Auto" />
+                                        </Grid.ColumnDefinitions>
+                                        <Grid.RowDefinitions>
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                            <RowDefinition Height="Auto" />
+                                        </Grid.RowDefinitions>
+                                        <StackPanel Grid.Row="0" Grid.Column="0" Margin="0,0,8,8">
+                                            <TextBlock Text="Input Trained Checkpoint (.vfckpt or .safetensors)" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="PkgInputBox" Tag="C:\models\my_voice\out\vocal_model.vfckpt" />
+                                        </StackPanel>
+                                        <Button Grid.Row="0" Grid.Column="1" Content="Browse..." VerticalAlignment="Bottom" Margin="0,0,0,8" Click="OnBrowsePkgInput" />
+
+                                        <StackPanel Grid.Row="1" Grid.Column="0" Margin="0,0,8,8">
+                                            <TextBlock Text="Optional Neural Vocoder (.safetensors from CUDA/TPU kernel)" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="PkgVocoderBox" Tag="Leave blank for acoustic-only bundle" />
+                                        </StackPanel>
+                                        <Button Grid.Row="1" Grid.Column="1" Content="Browse..." VerticalAlignment="Bottom" Margin="0,0,0,8" Click="OnBrowsePkgVocoder" />
+
+                                        <StackPanel Grid.Row="2" Grid.Column="0" Margin="0,0,8,0">
+                                            <TextBlock Text="Output Portable Bundle (.safetensors)" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="PkgOutStBox" Tag="C:\models\my_voice\out\haven_voice_bundle.safetensors" />
+                                        </StackPanel>
+                                        <Button Grid.Row="2" Grid.Column="1" Content="Save As..." VerticalAlignment="Bottom" Click="OnBrowsePkgOutSt" />
+                                    </Grid>
+
+                                    <Grid Margin="0,0,0,10">
+                                        <Grid.ColumnDefinitions>
+                                            <ColumnDefinition Width="1.4*" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="120" />
+                                            <ColumnDefinition Width="10" />
+                                            <ColumnDefinition Width="1.6*" />
+                                        </Grid.ColumnDefinitions>
+                                        <StackPanel Grid.Column="0">
+                                            <TextBlock Text="Model Title" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="PkgModelNameBox" Text="haven-voice-custom" />
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="2">
+                                            <TextBlock Text="Bundle Precision" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="PkgPrecisionCombo" SelectedIndex="0">
+                                                <ComboBoxItem Content="BF16" Tag="BF16" />
+                                                <ComboBoxItem Content="F16" Tag="F16" />
+                                                <ComboBoxItem Content="F32" Tag="F32" />
+                                            </ComboBox>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="4">
+                                            <TextBlock Text="GGUF v3 Quant" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <ComboBox x:Name="PkgGgufQuantCombo" SelectedIndex="0">
+                                                <ComboBoxItem Content="Q8_0" Tag="Q8_0" />
+                                                <ComboBoxItem Content="BF16" Tag="BF16" />
+                                                <ComboBoxItem Content="F16" Tag="F16" />
+                                                <ComboBoxItem Content="F32" Tag="F32" />
+                                            </ComboBox>
+                                        </StackPanel>
+                                        <StackPanel Grid.Column="6">
+                                            <TextBlock Text="Optional GGUF v3 Output Path" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                            <TextBox x:Name="PkgOutGgufBox" Tag="Auto-generated .gguf next to bundle" />
+                                        </StackPanel>
+                                    </Grid>
+
+                                    <WrapPanel Margin="0,0,0,10">
+                                        <Button x:Name="BtnPackageModel" Style="{StaticResource PrimaryButton}" Content="📦 Package SafeTensors + Export GGUF v3" Margin="0,0,8,6" Click="OnPackageModelClick" />
+                                        <Button Content="🔍 Inspect Output Model" Margin="0,0,8,6" Click="OnInspectPackagedClick" />
+                                    </WrapPanel>
+                                    <TextBox x:Name="PkgOutputBox" IsReadOnly="True" AcceptsReturn="True" Height="115" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#BAE6FD" Text="Train a voice model (or pick any .vfckpt / .safetensors) and click 'Package SafeTensors + Export GGUF v3' to create portable voice model files." />
                                 </StackPanel>
                             </Border>
 
                             <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,8">
-                                        <Button DockPanel.Dock="Right" Content="📋 Copy Snippets" Margin="8,0,0,0" Click="OnCopyApiSnippetsClick" />
-                                        <Button DockPanel.Dock="Right" Content="↻ Restart Server" Margin="8,0,0,0" Click="OnRestartServerClick" />
-                                        <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="Open Web Studio ↗" Click="OnOpenWebClick" />
-                                        <TextBlock Text="Embedded OpenAI TTS &amp; Haven Server CS Bridge" FontSize="15.5" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center" />
+                                        <Button DockPanel.Dock="Right" Content="↻ Rescan Workspace" Click="OnRescanCheckpointsClick" />
+                                        <TextBlock Text="Discovered Voice Model Artifacts (.vfckpt / .safetensors / .gguf)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource BrushCyan}" VerticalAlignment="Center" />
                                     </DockPanel>
-                                    <TextBlock Text="Vocal Forge runs an embedded zero-NuGet HTTP/1.1 Studio &amp; OpenAI /v1/audio/speech server so haven-server-cs or any OpenAI TTS client can call your sovereign voices directly." FontSize="12" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" Margin="0,0,0,10" />
-                                    <TextBox x:Name="ApiSnippetsBox" IsReadOnly="True" AcceptsReturn="True" Height="210" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="12" Foreground="#BAE6FD" />
+                                    <TextBox x:Name="CheckpointsBox" IsReadOnly="True" AcceptsReturn="True" Height="160" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#CBD5E1" Text="Scanning workspace..." />
                                 </StackPanel>
                             </Border>
 
                             <Border Style="{StaticResource CardStyle}">
                                 <StackPanel>
                                     <DockPanel Margin="0,0,0,8">
-                                        <Button DockPanel.Dock="Right" Content="↻ Rescan Workspace" Click="OnRescanCheckpointsClick" />
-                                        <TextBlock Text="Discovered Workspace Checkpoints (.vfckpt / .safetensors)" FontSize="13.5" FontWeight="SemiBold" Foreground="{StaticResource BrushCyan}" VerticalAlignment="Center" />
+                                        <Button DockPanel.Dock="Right" Content="📋 Copy Snippets" Margin="8,0,0,0" Click="OnCopyApiSnippetsClick" />
+                                        <Button DockPanel.Dock="Right" Content="↻ Restart Workbench" Margin="8,0,0,0" Click="OnRestartServerClick" />
+                                        <Button DockPanel.Dock="Right" Content="Open Web Workbench ↗" Click="OnOpenWebClick" />
+                                        <TextBlock Text="Local Headless Web Workbench &amp; Haven Probe (Optional)" FontSize="14" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center" />
                                     </DockPanel>
-                                    <TextBox x:Name="CheckpointsBox" IsReadOnly="True" AcceptsReturn="True" Height="190" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#CBD5E1" Text="Scanning workspace..." />
+                                    <DockPanel Margin="0,0,0,8">
+                                        <Button DockPanel.Dock="Right" Content="🔍 Probe Haven" Margin="8,0,0,0" Click="OnProbeHavenClick" />
+                                        <TextBox x:Name="HavenUrlBox" Text="http://127.0.0.1:18799" />
+                                    </DockPanel>
+                                    <TextBlock x:Name="HavenProbeStatusText" Text="Optional: probe local haven-server-cs for ASR transcription hooks." FontFamily="Consolas" FontSize="11.5" Foreground="{StaticResource BrushMuted}" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                    <TextBox x:Name="ApiSnippetsBox" IsReadOnly="True" AcceptsReturn="True" Height="130" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#BAE6FD" />
                                 </StackPanel>
                             </Border>
                         </StackPanel>
@@ -1106,7 +1205,7 @@
             <Border Grid.Row="2" Background="#0A0F1A" BorderBrush="#1C263B" BorderThickness="0,1,0,0" CornerRadius="0,0,10,10" Padding="14,0">
                 <DockPanel LastChildFill="False">
                     <TextBlock DockPanel.Dock="Left" Text="Copyright (C) 2026 Daniel Elliott / Barrer Software — AGPLv3 | Commercial" FontSize="11" Foreground="#64748B" VerticalAlignment="Center" />
-                    <TextBlock DockPanel.Dock="Right" Text="Zero-NuGet .NET 10 · OpenAI /v1/audio/speech" FontSize="11" FontFamily="Consolas" Foreground="#38BDF8" VerticalAlignment="Center" />
+                    <TextBlock DockPanel.Dock="Right" Text="Zero-NuGet .NET 10 · Voice Model Creation Studio (.safetensors / GGUF v3)" FontSize="11" FontFamily="Consolas" Foreground="#38BDF8" VerticalAlignment="Center" />
                 </DockPanel>
             </Border>
         </Grid>

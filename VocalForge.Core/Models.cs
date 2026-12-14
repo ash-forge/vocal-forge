@@ -18,6 +18,14 @@ public enum VocoderMode
     FastGriffinLim
 }
 
+public enum GgufQuantType : uint
+{
+    F32 = 0,
+    F16 = 1,
+    Q8_0 = 8,
+    BF16 = 30
+}
+
 public sealed record WavAudioData(
     int SampleRate,
     int Channels,
@@ -254,7 +262,8 @@ public sealed record VocalCheckpointTensorInfo(
     string Name,
     string DType,
     int[] Shape,
-    long ByteLength);
+    long ByteLength,
+    long DataOffset = 0);
 
 public sealed record CustomVoicePreset(
     string Name,
@@ -294,4 +303,40 @@ public sealed record VocalCheckpointInfo(
     long TotalParameters,
     IReadOnlyList<string> Speakers,
     IReadOnlyList<VocalCheckpointTensorInfo> Tensors,
-    IReadOnlyDictionary<string, string> Metadata);
+    IReadOnlyDictionary<string, string> Metadata,
+    long TensorDataBaseOffset = 0);
+
+public sealed record VoiceProjectInitResult(
+    string ProjectDir,
+    string ProjectFilePath,
+    VocalBlueprintConfig Config,
+    string RawAudioDir,
+    string CuratedDatasetDir,
+    string ModelOutputDir,
+    string KernelScriptPath);
+
+public sealed class VoicePackageOptions
+{
+    public required string InputCheckpointPath { get; init; }
+    public required string OutputSafeTensorsPath { get; init; }
+    public string? ModelName { get; set; }
+    public string? ProjectConfigPath { get; set; }
+    public string? VocoderCheckpointPath { get; set; }
+    public string TargetPrecision { get; set; } = "BF16";
+    public bool KeepPrecisionSensitiveFp32 { get; set; } = true;
+    public string? OutputGgufPath { get; set; }
+    public GgufQuantType GgufQuant { get; set; } = GgufQuantType.Q8_0;
+}
+
+public sealed record VoicePackageSummary(
+    string SafeTensorsPath,
+    long SafeTensorsBytes,
+    int WrittenTensors,
+    long TotalParameters,
+    bool EmbeddedG2pVocab,
+    bool IncludedVocoder,
+    string TargetPrecision,
+    string? GgufPath = null,
+    long GgufBytes = 0,
+    int GgufQuantizedTensors = 0,
+    string? GgufQuant = null);

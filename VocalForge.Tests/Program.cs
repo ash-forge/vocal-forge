@@ -43,6 +43,8 @@ public static class TestRunner
             RunTest("CustomVoicePresetsApiAndBlendSynthesis", () => TestCustomVoicePresetsAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("MusicalVocalRangeProfilerSweepDetection", TestVocalRangeProfiler);
             RunTest("AcousticReferenceVoiceMatcherAndApi", () => TestReferenceVoiceMatcherAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("ProjectInitAndNeuralVocoderKernelEmit", () => TestProjectInitAndNeuralVocoder(tempRoot));
+            RunTest("VoiceModelPackagerSafeTensorsGgufAndApi", () => TestVoiceModelPackagerAndApiAsync(tempRoot).GetAwaiter().GetResult());
         }
         finally
         {
@@ -372,7 +374,7 @@ public static class TestRunner
 
         using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
         string html = await http.GetStringAsync("/");
-        Assert(html.Contains("Vocal Forge", StringComparison.Ordinal) && html.Contains("/v1/audio/speech", StringComparison.Ordinal), "Embedded Studio HTML missing expected UI");
+        Assert(html.Contains("Vocal Forge", StringComparison.Ordinal) && html.Contains("/api/package", StringComparison.Ordinal), "Embedded Studio HTML missing expected UI");
 
         string health = await http.GetStringAsync("/api/health");
         Assert(health.Contains("\"ok\":true", StringComparison.Ordinal), "Health endpoint failed");
@@ -729,6 +731,170 @@ public static class TestRunner
         for (int i = 0; i < Math.Min(2, top.GetArrayLength()); i++)
             if (top[i].GetProperty("Voice").GetString() == "am_michael") hasMichael = true;
         Assert(hasMichael, $"Expected am_michael in top 2 matches for self-reference, got recipe={recipe}");
+    }
+
+    private static void TestProjectInitAndNeuralVocoder(string tempRoot)
+    {
+        string projDir = Path.Combine(tempRoot, "scaffolded_voice_project");
+        VoiceProjectInitResult res = VocalBlueprint.InitProject(projDir, "baritenor_voice_v1", VocalModelArchitecture.HavenVoice);
+
+        Assert(Directory.Exists(res.RawAudioDir), "raw_audio directory missing after InitProject");
+        Assert(Directory.Exists(res.CuratedDatasetDir), "dataset_24k directory missing after InitProject");
+        Assert(Directory.Exists(res.ModelOutputDir), "out directory missing after InitProject");
+        Assert(File.Exists(res.ProjectFilePath), "vocal_project.vfproj.json missing after InitProject");
+        Assert(File.Exists(res.KernelScriptPath), "train_vocal_kernel.py missing after InitProject");
+
+        VocalBlueprintConfig reloaded = VocalBlueprint.LoadProject(res.ProjectFilePath);
+        Assert(reloaded.ProjectName == "baritenor_voice_v1" && reloaded.Architecture == VocalModelArchitecture.HavenVoice,
+            "Reloaded scaffolded project metadata mismatch");
+
+        string script = File.ReadAllText(res.KernelScriptPath);
+        Assert(script.Contains("class HavenNeuralVocoder", StringComparison.Ordinal) &&
+               script.Contains("class ResBlock1D", StringComparison.Ordinal) &&
+               script.Contains("multi_res_stft_loss", StringComparison.Ordinal) &&
+               script.Contains("--phase", StringComparison.Ordinal) &&
+               script.Contains("haven_vocal_vocoder.safetensors", StringComparison.Ordinal),
+            "Emitted training kernel missing HavenNeuralVocoder / multi-phase training code");
+    }
+
+    private static async Task TestVoiceModelPackagerAndApiAsync(string tempRoot)
+    {
+        string pkgRoot = Path.Combine(tempRoot, "packager_test");
+        string modelDir = Path.Combine(pkgRoot, "train_out");
+        Directory.CreateDirectory(modelDir);
+
+        // Build a compact 2-speaker VFMEL003 checkpoint for packaging
+        var s1Audio = SynthesizeHarmonicTone(24000, 0.8, 220f, 0.45f);
+        var s2Audio = SynthesizeHarmonicTone(24000, 0.8, 130f, 0.45f);
+        var mel1 = VocalDspProfiler.ComputeLogMelSpectrogram(s1Audio, 24000);
+        var mel2 = VocalDspProfiler.ComputeLogMelSpectrogram(s2Audio, 24000);
+        var (_, tok1) = CleanRoomG2p.Encode("Hello from Ash studio voice.");
+        var (_, tok2) = CleanRoomG2p.Encode("Testing Daniel baritenor checkpoint.");
+
+        var samples = new List<VocalTrainSample>
+        {
+            new(tok1, mel1, "ash"),
+            new(tok2, mel2, "daniel")
+        };
+
+        var trainer = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 24, hiddenDim: 64, melBins: 80);
+        var trainSummary = trainer.TrainOnSamples(samples, modelDir, steps: 6, learningRate: 2e-3f);
+        Assert(File.Exists(trainSummary.CheckpointPath), "Expected trained .vfckpt for packager test");
+
+        // Write a tiny valid SafeTensors vocoder checkpoint
+        string vocoderStPath = Path.Combine(pkgRoot, "test_vocoder.safetensors");
+        WriteDummySafeTensors(vocoderStPath, ("in_conv.weight", [64, 80]), ("in_conv.bias", [64]));
+
+        string bundleStPath = Path.Combine(pkgRoot, "haven_voice_bundle.safetensors");
+        string bundleGgufPath = Path.Combine(pkgRoot, "haven_voice_bundle_q8_0.gguf");
+
+        var summary = VoiceModelPackager.PackageModel(new VoicePackageOptions
+        {
+            InputCheckpointPath = trainSummary.CheckpointPath,
+            VocoderCheckpointPath = vocoderStPath,
+            OutputSafeTensorsPath = bundleStPath,
+            ModelName = "test_haven_voice",
+            TargetPrecision = "BF16",
+            KeepPrecisionSensitiveFp32 = true,
+            OutputGgufPath = bundleGgufPath,
+            GgufQuant = GgufQuantType.Q8_0
+        });
+
+        Assert(File.Exists(bundleStPath) && summary.SafeTensorsBytes > 1024, "Packaged SafeTensors bundle missing");
+        Assert(summary.IncludedVocoder && summary.EmbeddedG2pVocab, "Expected vocoder + G2P vocab embedded in bundle");
+        Assert(summary.WrittenTensors >= 9 && summary.TotalParameters > 10_000, "Unexpected packaged tensor/param count");
+
+        VocalCheckpointInfo stInfo = VocalCheckpointInspector.Inspect(bundleStPath);
+        Assert(stInfo.Format == "SafeTensors", $"Expected SafeTensors format, got {stInfo.Format}");
+        Assert(stInfo.Metadata.TryGetValue("modelspec.architecture", out var archVal) && archVal == "haven_voice_bundle",
+            "Bundle missing modelspec.architecture=haven_voice_bundle");
+        Assert(stInfo.Metadata.ContainsKey("haven_voice.g2p_vocab_json"), "Bundle missing embedded G2P vocab JSON");
+        Assert(stInfo.Speakers.Contains("ash") && stInfo.Speakers.Contains("daniel"), "Bundle missing speakers ash/daniel");
+        Assert(stInfo.Tensors.Any(t => t.Name.StartsWith("vocoder.", StringComparison.Ordinal) && t.DType == "F32"),
+            "Vocoder tensors should stay FP32 inside SafeTensors bundle");
+        Assert(stInfo.Tensors.Any(t => t.Name.StartsWith("acoustic.", StringComparison.Ordinal) && t.DType == "BF16"),
+            "Acoustic 2D weights should be converted to BF16");
+
+        Assert(File.Exists(bundleGgufPath) && summary.GgufBytes > 1024, "Exported GGUF v3 file missing");
+        Assert(summary.GgufQuantizedTensors > 0, "Expected at least one Q8_0 quantized tensor in GGUF export");
+
+        VocalCheckpointInfo ggufInfo = VocalCheckpointInspector.Inspect(bundleGgufPath);
+        Assert(ggufInfo.Format == "GGUF v3", $"Expected GGUF v3 format, got {ggufInfo.Format}");
+        Assert(ggufInfo.Metadata.TryGetValue("general.architecture", out var gArch) && gArch == "haven_voice",
+            "GGUF missing general.architecture=haven_voice");
+        Assert(ggufInfo.Metadata.TryGetValue("general.name", out var gName) && gName == "test_haven_voice",
+            "GGUF missing general.name=test_haven_voice");
+        Assert(ggufInfo.Tensors.Count == summary.WrittenTensors, $"GGUF tensor count mismatch: {ggufInfo.Tensors.Count} vs {summary.WrittenTensors}");
+        Assert(ggufInfo.Tensors.Any(t => t.DType == "Q8_0"), "GGUF inspector did not report any Q8_0 tensor");
+        Assert(ggufInfo.Tensors.Any(t => t.Name.StartsWith("vocoder.", StringComparison.Ordinal) && t.DType == "F16"),
+            "Precision-sensitive vocoder tensors should stay F16 in Q8_0 GGUF export");
+
+        // Exercise REST endpoints: /api/project/init, /api/package, /api/export-gguf
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, pkgRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        string apiProjDir = Path.Combine(pkgRoot, "api_project");
+        using var initResp = await http.PostAsync("/api/project/init", new StringContent(
+            JsonSerializer.Serialize(new { project_dir = apiProjDir, name = "api_voice", architecture = "TinyFlow" }),
+            Encoding.UTF8, "application/json"));
+        initResp.EnsureSuccessStatusCode();
+        Assert(File.Exists(Path.Combine(apiProjDir, "vocal_project.vfproj.json")), "/api/project/init did not scaffold project file");
+
+        string apiBundleSt = Path.Combine(pkgRoot, "api_bundle.safetensors");
+        string apiBundleGguf = Path.Combine(pkgRoot, "api_bundle_q8.gguf");
+        using var pkgResp = await http.PostAsync("/api/package", new StringContent(
+            JsonSerializer.Serialize(new
+            {
+                input_checkpoint = trainSummary.CheckpointPath,
+                output_safetensors = apiBundleSt,
+                output_gguf = apiBundleGguf,
+                model_name = "api_haven_voice",
+                precision = "BF16",
+                gguf_quant = "Q8_0"
+            }), Encoding.UTF8, "application/json"));
+        pkgResp.EnsureSuccessStatusCode();
+        Assert(File.Exists(apiBundleSt) && File.Exists(apiBundleGguf), "/api/package did not produce SafeTensors + GGUF");
+
+        string apiDirectGguf = Path.Combine(pkgRoot, "api_direct_f16.gguf");
+        using var ggufResp = await http.PostAsync("/api/export-gguf", new StringContent(
+            JsonSerializer.Serialize(new
+            {
+                input_safetensors = apiBundleSt,
+                output_gguf = apiDirectGguf,
+                model_name = "api_f16_voice",
+                quant = "F16"
+            }), Encoding.UTF8, "application/json"));
+        ggufResp.EnsureSuccessStatusCode();
+        VocalCheckpointInfo directInfo = VocalCheckpointInspector.Inspect(apiDirectGguf);
+        Assert(directInfo.Format == "GGUF v3" && directInfo.Tensors.All(t => t.DType == "F16"),
+            "/api/export-gguf F16 output verification failed");
+    }
+
+    private static void WriteDummySafeTensors(string path, params (string Name, int[] Shape)[] specs)
+    {
+        var header = new Dictionary<string, object>();
+        long cursor = 0;
+        var buffers = new List<byte[]>();
+        foreach (var (name, shape) in specs)
+        {
+            long elems = 1;
+            foreach (int d in shape) elems *= d;
+            long byteLen = elems * 4L;
+            header[name] = new { dtype = "F32", shape, data_offsets = new[] { cursor, cursor + byteLen } };
+            cursor += byteLen;
+            byte[] buf = new byte[byteLen];
+            for (int i = 0; i < elems; i++)
+                BinaryPrimitives.WriteSingleLittleEndian(buf.AsSpan(i * 4, 4), (i % 13 - 6) * 0.05f);
+            buffers.Add(buf);
+        }
+        byte[] headerBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(header));
+        using var fs = File.Create(path);
+        Span<byte> lenPrefix = stackalloc byte[8];
+        BinaryPrimitives.WriteUInt64LittleEndian(lenPrefix, (ulong)headerBytes.Length);
+        fs.Write(lenPrefix);
+        fs.Write(headerBytes);
+        foreach (var b in buffers) fs.Write(b);
     }
 
     private static async Task<string> WaitForJobAsync(HttpClient http, string jobId)

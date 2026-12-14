@@ -13,6 +13,9 @@ namespace VocalForge.Core;
 /// </summary>
 public static class ScalarMath
 {
+    public const int Q8BlockSize = 32;
+    public const int Q8BlockBytes = 34;
+
     public static int SimdWidth => Vector<float>.Count;
     public static bool IsHardwareAccelerated => Vector.IsHardwareAccelerated;
 
@@ -27,6 +30,69 @@ public static class ScalarMath
         uint raw = BitConverter.SingleToUInt32Bits(value);
         uint roundingBias = 0x7FFFu + ((raw >> 16) & 1u);
         return (ushort)((raw + roundingBias) >> 16);
+    }
+
+    public static float[] DecodeToFloat32(ReadOnlySpan<byte> raw, string dtype)
+    {
+        string dt = dtype.ToUpperInvariant();
+        if (dt == "F32")
+        {
+            int n = raw.Length / 4;
+            float[] dst = new float[n];
+            Buffer.BlockCopy(raw.ToArray(), 0, dst, 0, n * 4);
+            return dst;
+        }
+        if (dt == "F16")
+        {
+            int n = raw.Length / 2;
+            float[] dst = new float[n];
+            for (int i = 0; i < n; i++)
+                dst[i] = HalfToFloat((ushort)(raw[i * 2] | (raw[i * 2 + 1] << 8)));
+            return dst;
+        }
+        if (dt == "BF16")
+        {
+            int n = raw.Length / 2;
+            float[] dst = new float[n];
+            for (int i = 0; i < n; i++)
+                dst[i] = BFloat16ToFloat((ushort)(raw[i * 2] | (raw[i * 2 + 1] << 8)));
+            return dst;
+        }
+        throw new NotSupportedException($"Unsupported tensor dtype for float32 decode: {dtype}");
+    }
+
+    public static byte[] EncodeFromFloat32(ReadOnlySpan<float> src, string dtype)
+    {
+        string dt = dtype.ToUpperInvariant();
+        if (dt == "F32")
+        {
+            byte[] dst = new byte[src.Length * 4];
+            Buffer.BlockCopy(src.ToArray(), 0, dst, 0, dst.Length);
+            return dst;
+        }
+        if (dt == "F16")
+        {
+            byte[] dst = new byte[src.Length * 2];
+            for (int i = 0; i < src.Length; i++)
+            {
+                ushort bits = FloatToHalf(src[i]);
+                dst[i * 2] = (byte)(bits & 0xFF);
+                dst[i * 2 + 1] = (byte)((bits >> 8) & 0xFF);
+            }
+            return dst;
+        }
+        if (dt == "BF16")
+        {
+            byte[] dst = new byte[src.Length * 2];
+            for (int i = 0; i < src.Length; i++)
+            {
+                ushort bits = FloatToBFloat16(src[i]);
+                dst[i * 2] = (byte)(bits & 0xFF);
+                dst[i * 2 + 1] = (byte)((bits >> 8) & 0xFF);
+            }
+            return dst;
+        }
+        throw new NotSupportedException($"Unsupported target tensor dtype: {dtype}");
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

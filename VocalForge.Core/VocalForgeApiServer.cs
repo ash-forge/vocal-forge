@@ -981,6 +981,62 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             return JsonOk(new { ok = true, architecture = arch.ToString(), path = kernelPath });
         }
 
+        if (method == "POST" && path == "/api/project/init")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string projDir = GetStr(doc.RootElement, "project_dir") ?? "";
+            if (string.IsNullOrWhiteSpace(projDir))
+                return JsonError("400 Bad Request", "project_dir is required.");
+            string? name = GetStr(doc.RootElement, "name");
+            string archStr = GetStr(doc.RootElement, "architecture") ?? "HavenVoice";
+            var arch = Enum.TryParse<VocalModelArchitecture>(archStr, true, out var parsed) ? parsed : VocalModelArchitecture.HavenVoice;
+            var res = VocalBlueprint.InitProject(projDir, name, arch);
+            return JsonOk(new { ok = true, project = res });
+        }
+
+        if (method == "POST" && path == "/api/package")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string inPath = GetStr(doc.RootElement, "input_checkpoint") ?? "";
+            string outSt = GetStr(doc.RootElement, "output_safetensors") ?? "";
+            if (string.IsNullOrWhiteSpace(inPath) || !File.Exists(inPath))
+                return JsonError("400 Bad Request", "Valid existing input_checkpoint (.vfckpt or .safetensors) required.");
+            if (string.IsNullOrWhiteSpace(outSt))
+                outSt = Path.Combine(Path.GetDirectoryName(inPath) ?? WorkspaceDir, Path.GetFileNameWithoutExtension(inPath) + "_bundle.safetensors");
+
+            string quantStr = GetStr(doc.RootElement, "gguf_quant") ?? "Q8_0";
+            var quant = Enum.TryParse<GgufQuantType>(quantStr, true, out var qParsed) ? qParsed : GgufQuantType.Q8_0;
+            var opts = new VoicePackageOptions
+            {
+                InputCheckpointPath = inPath,
+                OutputSafeTensorsPath = outSt,
+                ModelName = GetStr(doc.RootElement, "model_name"),
+                ProjectConfigPath = GetStr(doc.RootElement, "project_config"),
+                VocoderCheckpointPath = GetStr(doc.RootElement, "vocoder_checkpoint"),
+                TargetPrecision = GetStr(doc.RootElement, "precision") ?? "BF16",
+                OutputGgufPath = GetStr(doc.RootElement, "output_gguf"),
+                GgufQuant = quant
+            };
+            var summary = VoiceModelPackager.PackageModel(opts);
+            return JsonOk(new { ok = true, summary });
+        }
+
+        if (method == "POST" && path == "/api/export-gguf")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string inSt = GetStr(doc.RootElement, "input_safetensors") ?? "";
+            string outGguf = GetStr(doc.RootElement, "output_gguf") ?? "";
+            if (string.IsNullOrWhiteSpace(inSt) || !File.Exists(inSt))
+                return JsonError("400 Bad Request", "Valid existing input_safetensors required.");
+            if (string.IsNullOrWhiteSpace(outGguf))
+                outGguf = Path.ChangeExtension(inSt, ".gguf");
+
+            string quantStr = GetStr(doc.RootElement, "quant") ?? "Q8_0";
+            var quant = Enum.TryParse<GgufQuantType>(quantStr, true, out var qParsed) ? qParsed : GgufQuantType.Q8_0;
+            var res = VoiceModelPackager.ExportGguf(inSt, outGguf, GetStr(doc.RootElement, "model_name"), quant);
+            return JsonOk(new { ok = true, gguf_path = res.GgufPath, bytes = res.GgufBytes, tensors = res.ExportedTensors, quantized = res.QuantizedTensors, quant = quant.ToString() });
+        }
+
         return JsonError("404 Not Found", "Endpoint not found.");
     }
 

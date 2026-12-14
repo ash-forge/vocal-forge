@@ -14,50 +14,66 @@ namespace VocalForge.Core;
 /// </summary>
 public static class VocalCheckpointInspector
 {
-    public static VocalCheckpointInfo Inspect(string filePath)
+    public static VocalCheckpointInfo Inspect(string filePath, bool computeFullHash = true)
     {
         if (!File.Exists(filePath))
             throw new FileNotFoundException("Checkpoint file not found.", filePath);
 
         var fi = new FileInfo(filePath);
-        string sha256 = ComputeSha256Streaming(filePath);
+        string sha256 = (computeFullHash && fi.Length <= 128L * 1024L * 1024L)
+            ? ComputeSha256Streaming(filePath)
+            : ComputeFastHeaderHash(filePath, fi.Length);
         string ext = fi.Extension.ToLowerInvariant();
 
         if (ext == ".safetensors")
             return InspectSafeTensors(filePath, fi.Length, sha256);
+        if (ext == ".gguf")
+            return InspectGguf(filePath, fi.Length, sha256);
 
         return InspectVfCkpt(filePath, fi.Length, sha256);
     }
 
-    public static List<VocalCheckpointInfo> DiscoverCheckpoints(string workspaceDir, int maxResults = 64)
+    private static readonly HashSet<string> SkippedScanDirs = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".git", "bin", "obj", "node_modules", "AppData", ".cache", ".gemini",
+        ".ollama", ".lmstudio", ".venv", "venv", "dist", "packages", ".vs", "__pycache__"
+    };
+
+    public static List<VocalCheckpointInfo> DiscoverCheckpoints(string workspaceDir, int maxResults = 64, int maxDepth = 4)
     {
         var results = new List<VocalCheckpointInfo>();
         if (string.IsNullOrWhiteSpace(workspaceDir) || !Directory.Exists(workspaceDir))
             return results;
 
-        var stack = new Stack<string>();
-        stack.Push(workspaceDir);
+        var queue = new Queue<(string Dir, int Depth)>();
+        queue.Enqueue((workspaceDir, 0));
+        int dirsVisited = 0;
+        const int maxDirsVisited = 300;
 
-        while (stack.Count > 0 && results.Count < maxResults)
+        while (queue.Count > 0 && results.Count < maxResults && dirsVisited < maxDirsVisited)
         {
-            string dir = stack.Pop();
+            var (dir, depth) = queue.Dequeue();
+            dirsVisited++;
             try
             {
                 foreach (string f in Directory.EnumerateFiles(dir))
                 {
                     if (results.Count >= maxResults) break;
                     string ext = Path.GetExtension(f).ToLowerInvariant();
-                    if (ext is ".vfckpt" or ".safetensors")
+                    if (ext is ".vfckpt" or ".safetensors" or ".gguf")
                     {
-                        try { results.Add(Inspect(f)); }
+                        try { results.Add(Inspect(f, computeFullHash: false)); }
                         catch { /* skip corrupt or foreign files */ }
                     }
                 }
-                foreach (string sub in Directory.EnumerateDirectories(dir))
+                if (depth < maxDepth)
                 {
-                    string name = Path.GetFileName(sub);
-                    if (name is ".git" or "bin" or "obj" or "node_modules") continue;
-                    stack.Push(sub);
+                    foreach (string sub in Directory.EnumerateDirectories(dir))
+                    {
+                        string name = Path.GetFileName(sub);
+                        if (SkippedScanDirs.Contains(name)) continue;
+                        queue.Enqueue((sub, depth + 1));
+                    }
                 }
             }
             catch { }
@@ -184,19 +200,23 @@ public static class VocalCheckpointInspector
                 ? sh.EnumerateArray().Select(e => e.GetInt32()).ToArray()
                 : [];
             long byteLen = 0;
+            long dataOffset = 0;
             if (prop.Value.TryGetProperty("data_offsets", out var off) && off.ValueKind == JsonValueKind.Array && off.GetArrayLength() == 2)
-                byteLen = Math.Max(0L, off[1].GetInt64() - off[0].GetInt64());
+            {
+                dataOffset = Math.Max(0L, off[0].GetInt64());
+                byteLen = Math.Max(0L, off[1].GetInt64() - dataOffset);
+            }
 
             long elems = 1;
             foreach (int d in shape) elems *= Math.Max(1, d);
             if (shape.Length > 0) totalParams += elems;
 
-            if (prop.Name == "token_embed.weight" && shape.Length == 2) { vocab = shape[0]; cond = shape[1]; }
-            else if (prop.Name == "speaker_embed.weight" && shape.Length == 2) { spkDim = shape[1]; }
-            else if (prop.Name == "flow_mlp.fc1.bias" && shape.Length == 1) { hid = shape[0]; }
-            else if (prop.Name == "flow_mlp.fc2.bias" && shape.Length == 1) { mel = shape[0]; }
+            if (prop.Name.EndsWith("token_embed.weight", StringComparison.Ordinal) && shape.Length == 2) { vocab = shape[0]; cond = shape[1]; }
+            else if (prop.Name.EndsWith("speaker_embed.weight", StringComparison.Ordinal) && shape.Length == 2) { spkDim = shape[1]; }
+            else if (prop.Name.EndsWith("flow_mlp.fc1.bias", StringComparison.Ordinal) && shape.Length == 1) { hid = shape[0]; }
+            else if (prop.Name.EndsWith("flow_mlp.fc2.bias", StringComparison.Ordinal) && shape.Length == 1) { mel = shape[0]; }
 
-            tensors.Add(new VocalCheckpointTensorInfo(prop.Name, dtype, shape, byteLen));
+            tensors.Add(new VocalCheckpointTensorInfo(prop.Name, dtype, shape, byteLen, dataOffset));
         }
 
         List<string> speakers = meta.TryGetValue("speakers", out var spkCsv) && !string.IsNullOrWhiteSpace(spkCsv)
@@ -216,13 +236,137 @@ public static class VocalCheckpointInspector
             totalParams,
             speakers,
             tensors,
-            meta);
+            meta,
+            TensorDataBaseOffset: 8L + (long)headerLen);
+    }
+
+    private static VocalCheckpointInfo InspectGguf(string path, long fileSize, string sha256)
+    {
+        using var fs = File.OpenRead(path);
+        using var br = new BinaryReader(fs, Encoding.UTF8);
+
+        uint magic = br.ReadUInt32();
+        if (magic != 0x46554747u)
+            throw new InvalidDataException("Invalid GGUF magic header.");
+        uint version = br.ReadUInt32();
+        ulong tensorCount = br.ReadUInt64();
+        ulong kvCount = br.ReadUInt64();
+
+        var meta = new Dictionary<string, string> { ["gguf.version"] = version.ToString() };
+        for (ulong i = 0; i < kvCount; i++)
+        {
+            string key = ReadGgufString(br);
+            uint valType = br.ReadUInt32();
+            string valStr = ReadGgufValueAsString(br, valType);
+            meta[key] = valStr;
+        }
+
+        var tensors = new List<VocalCheckpointTensorInfo>((int)Math.Min(tensorCount, 100_000));
+        long totalParams = 0;
+        for (ulong i = 0; i < tensorCount; i++)
+        {
+            string name = ReadGgufString(br);
+            uint nDims = br.ReadUInt32();
+            int[] revDims = new int[nDims];
+            long elems = 1;
+            for (int d = 0; d < nDims; d++)
+            {
+                int dim = (int)br.ReadUInt64();
+                revDims[nDims - 1 - d] = dim;
+                elems *= Math.Max(1, dim);
+            }
+            uint ggmlType = br.ReadUInt32();
+            ulong dataOff = br.ReadUInt64();
+            string dtName = ggmlType switch
+            {
+                0 => "F32",
+                1 => "F16",
+                8 => "Q8_0",
+                30 => "BF16",
+                _ => $"GGML_{ggmlType}"
+            };
+            long estBytes = ggmlType switch
+            {
+                0 => elems * 4L,
+                1 or 30 => elems * 2L,
+                8 => ((elems + ScalarMath.Q8BlockSize - 1) / ScalarMath.Q8BlockSize) * ScalarMath.Q8BlockBytes,
+                _ => elems * 2L
+            };
+            totalParams += elems;
+            tensors.Add(new VocalCheckpointTensorInfo(name, dtName, revDims, estBytes, (long)dataOff));
+        }
+
+        List<string> speakers = meta.TryGetValue("haven_voice.speakers", out var spkCsv) && !string.IsNullOrWhiteSpace(spkCsv)
+            ? spkCsv.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList()
+            : ["default"];
+
+        int mel = meta.TryGetValue("haven_voice.mel_bins", out var mStr) && int.TryParse(mStr, out int mVal) ? mVal : 80;
+        return new VocalCheckpointInfo(
+            path,
+            $"GGUF v{version}",
+            fileSize,
+            sha256,
+            VocabSize: CleanRoomG2p.Inventory.Length,
+            CondDim: 0,
+            HiddenDim: 0,
+            MelBins: mel,
+            SpeakerDim: 0,
+            TotalParameters: totalParams,
+            Speakers: speakers,
+            Tensors: tensors,
+            Metadata: meta,
+            TensorDataBaseOffset: fs.Position);
+    }
+
+    private static string ReadGgufString(BinaryReader br)
+    {
+        ulong len = br.ReadUInt64();
+        if (len > 16UL * 1024UL * 1024UL) throw new InvalidDataException("GGUF string exceeds 16 MB.");
+        byte[] bytes = br.ReadBytes((int)len);
+        return Encoding.UTF8.GetString(bytes);
+    }
+
+    private static string ReadGgufValueAsString(BinaryReader br, uint valType) => valType switch
+    {
+        0 => br.ReadByte().ToString(),
+        1 => br.ReadSByte().ToString(),
+        2 => br.ReadUInt16().ToString(),
+        3 => br.ReadInt16().ToString(),
+        4 => br.ReadUInt32().ToString(),
+        5 => br.ReadInt32().ToString(),
+        6 => br.ReadSingle().ToString("G"),
+        7 => (br.ReadByte() != 0).ToString(),
+        8 => ReadGgufString(br),
+        10 => br.ReadUInt64().ToString(),
+        11 => br.ReadInt64().ToString(),
+        12 => br.ReadDouble().ToString("G"),
+        9 => SkipGgufArray(br),
+        _ => throw new InvalidDataException($"Unsupported GGUF metadata type {valType}.")
+    };
+
+    private static string SkipGgufArray(BinaryReader br)
+    {
+        uint elemType = br.ReadUInt32();
+        ulong count = br.ReadUInt64();
+        for (ulong i = 0; i < count; i++) _ = ReadGgufValueAsString(br, elemType);
+        return $"[array:{count}]";
     }
 
     private static string ComputeSha256Streaming(string filePath)
     {
         using var fs = File.OpenRead(filePath);
         byte[] hash = SHA256.HashData(fs);
+        return Convert.ToHexString(hash).ToLowerInvariant();
+    }
+
+    private static string ComputeFastHeaderHash(string filePath, long fileLength)
+    {
+        using var fs = File.OpenRead(filePath);
+        int toRead = (int)Math.Min(65536L, fileLength);
+        byte[] buf = new byte[toRead + 8];
+        BinaryPrimitives.WriteInt64LittleEndian(buf.AsSpan(0, 8), fileLength);
+        int read = fs.Read(buf, 8, toRead);
+        byte[] hash = SHA256.HashData(buf.AsSpan(0, 8 + read));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }

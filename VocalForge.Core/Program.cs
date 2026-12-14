@@ -27,14 +27,17 @@ public static class Program
             return cmd switch
             {
                 "doctor" => RunDoctor(),
+                "init" => RunInitProject(rest),
                 "blueprint" => RunBlueprint(rest),
                 "g2p" => RunG2p(rest),
                 "audit" => RunAudit(rest),
                 "curate" or "slice" => RunCurate(rest),
                 "train-cpu" or "train" => RunTrainCpu(rest),
                 "demo-train" => RunDemoTrain(rest),
+                "package" => RunPackage(rest),
+                "export-gguf" => RunExportGguf(rest),
                 "install-neural" => RunInstallNeural(),
-                "synth" or "speak" => RunSynth(rest),
+                "synth" or "speak" or "audition" => RunSynth(rest),
                 "convert" or "vc" => RunConvert(rest),
                 "haven-check" => RunHavenCheck(rest),
                 "inspect" => RunInspect(rest),
@@ -53,32 +56,33 @@ public static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-Vocal Forge (vocal-forge) v0.3.0 — Clean-Room .NET 10 Voice, TTS & Singing Timbre Studio
+Vocal Forge (vocal-forge) v0.3.0 — Zero-NuGet .NET 10 From-Scratch Voice Model Creation Studio
 Copyright (C) 2026 Daniel Elliott / Barrer Software (AGPLv3 | Commercial)
 
-Commands:
-  doctor                                   Verify .NET 10 runtime, SIMD lanes, G2P & workspace readiness
-  blueprint [--arch <name>] [--save <f>]   Compute parameter/VRAM/GFLOPs estimates (TinyFlow|HavenVoice|SingingTimbreLora)
-  g2p "<text>" [--speed 1.0]               Normalize text & encode to ARPAbet phonemes, token IDs & duration
-  audit <wav_or_dir> [--min-snr 15]        Measure sample rate, RMS/peak dBFS, clipping, SNR, F0 pitch & mel frames
-  curate <src_dir> <out_dir> [options]     VAD-slice, anti-aliased 24 kHz resample, normalize, multi-speaker tag & pack tar
+5-Step Voice Model Creation Workflow:
+  1. init <dir> [--name <n>] [--arch <a]   Create a new Clean-Room voice model project (.vfproj.json + folders + CUDA/TPU kernel)
+     blueprint [--arch <name>] [--save <f>] Compute parameter/VRAM/GFLOPs estimates (TinyFlow|HavenVoice|SingingTimbreLora)
+     doctor                                Verify .NET 10 runtime, SIMD lanes, ffmpeg, G2P & workspace readiness
+  2. audit <audio_or_dir> [--min-snr 15]   Analyze WAV/M4A/MP3/FLAC/OGG hygiene, SNR, F0 pitch & Musical Vocal Range (YIN)
+     curate <src_dir> <out_dir> [options]  VAD-slice, anti-aliased 24 kHz resample, normalize, multi-speaker tag & pack .tar
        [--no-tar] [--min-snr 12] [--enforce-snr] [--speaker <name>] [--transcribe-url <url>]
        [--whisper-cli <bin> --whisper-model <model.bin>]
-  train-cpu <manifest_dir> <out_dir>       Run zero-Python SIMD VFMEL003 residual Flow-Matching + CFG trainer
+  3. train <manifest_dir> <out_dir>        Train VFMEL003 residual Flow-Matching + CFG model natively on CPU (SIMD)
        [--steps 120] [--lr 0.003] [--hidden 128] [--resume <ckpt.vfckpt>]
-  demo-train [out_dir] [--steps 90]        Generate synthetic 2-speaker corpus, curate & train a VFMEL003 test voice
-  synth <ckpt.vfckpt> "<text>" <out.wav>   Synthesize speech/singing via Heun ODE + CFG + HNM / Fast Griffin-Lim vocoder
-       [--speaker default] [--speed 1.0] [--pitch 0] [--formant 0] [--vibrato 0.14] [--cfg 1.6]
-       [--melody "C4:0.4 E4:0.4 G4:0.8"] [--ref <speaker.wav>] [--f0 0] [--frames 0] [--ode-steps 14] [--vocoder hnm|gl]
-  convert <in.wav> <out.wav> [options]     Voice-to-Voice pitch, vocal-tract formant shift & reference timbre transfer
-       [--pitch 0] [--formant 0] [--vibrato 0] [--ref <target_speaker.wav>] [--blend 0.55]
-  haven-check [url]                        Probe live haven-server-cs health (default http://127.0.0.1:18799)
-  inspect <file.vfckpt|file.safetensors>   Inspect checkpoint headers, tensor shapes, speakers & SHA-256
-  emit-kernel <data_dir> <out_dir>         Emit production PyTorch CUDA / Cloud TPU (torch_xla) Flow-Matching DiT script
-       [--arch TinyFlow|HavenVoice|SingingTimbreLora]
-  serve [options]                          Launch zero-NuGet REST, OpenAI /v1/audio/speech & Web Workbench
-       [--host 127.0.0.1] [--port 18940] [--workspace <dir>] [--api-key <key>] [--model <ckpt.vfckpt>] [--open]
-  test                                     Execute Vocal Forge DSP, G2P, VAD, Flow-Matching, VC & API verification suite
+     emit-kernel <data_dir> <out_dir>      Emit CUDA / Cloud TPU (torch_xla) Acoustic DiT + Neural Vocoder training script
+     demo-train [out_dir] [--steps 90]     1-click smoke pipeline (synthetic 2-speaker corpus -> curate -> train VFMEL003)
+  4. audition <ckpt.vfckpt> "<text>" <out> Audition your trained voice checkpoint (plus optional Kokoro/Klatt reference preview)
+     convert <in> <out.wav> [options]      Voice-to-Voice pitch, formant shift & reference speaker timbre transfer
+  5. package <in.vfckpt|.safetensors> <out.safetensors> [options]
+       Package trained voice weights + G2P vocab (+ optional neural vocoder) into portable HavenVoiceBundle .safetensors & GGUF v3
+       [--vocoder <voc.safetensors>] [--precision BF16|F16|F32] [--gguf <out.gguf>] [--quant Q8_0|BF16|F16|F32] [--name <n>]
+     export-gguf <in.safetensors> <out.gguf> [--quant Q8_0|BF16|F16|F32] [--name <n>]
+     inspect <file.vfckpt|.safetensors|.gguf> Inspect checkpoint headers, tensor shapes, speakers & SHA-256
+
+Utilities:
+  g2p "<text>" [--speed 1.0]               Normalize text & encode to ARPAbet phonemes, token IDs & duration
+  serve [options]                          Launch Headless Web Model Creation Workbench (--host, --port, --workspace, --open)
+  test                                     Execute full Vocal Forge verification suite
 """);
     }
 
@@ -100,6 +104,60 @@ Commands:
         var neural = NeuralKokoroEngine.GetStatus();
         Console.WriteLine($"Studio Neural Voice Pack (Kokoro-82M ONNX): {(neural.Installed ? $"READY ({neural.Voices.Count} voices)" : "Not installed (run 'install-neural')")}");
         Console.WriteLine($"Workspace Checkpoints Discovered: {ckpts.Count}");
+        return 0;
+    }
+
+    private static int RunInitProject(string[] args)
+    {
+        if (args.Length == 0) throw new ArgumentException("Usage: init <project_dir> [--name <model_name>] [--arch TinyFlow|HavenVoice|SingingTimbreLora]");
+        string dir = args[0];
+        string? name = null;
+        var arch = VocalModelArchitecture.HavenVoice;
+        for (int i = 1; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--name") { name = args[++i]; }
+            else if (args[i] == "--arch" && Enum.TryParse<VocalModelArchitecture>(args[++i], true, out var parsed)) { arch = parsed; }
+        }
+        var res = VocalBlueprint.InitProject(dir, name, arch);
+        Console.WriteLine(JsonSerializer.Serialize(res, PrettyJson));
+        return 0;
+    }
+
+    private static int RunPackage(string[] args)
+    {
+        if (args.Length < 2) throw new ArgumentException("Usage: package <in.vfckpt|in.safetensors> <out_bundle.safetensors> [--vocoder <voc.safetensors>] [--precision BF16|F16|F32] [--gguf <out.gguf>] [--quant Q8_0|BF16|F16|F32] [--name <model_name>]");
+        var opts = new VoicePackageOptions
+        {
+            InputCheckpointPath = args[0],
+            OutputSafeTensorsPath = args[1]
+        };
+        for (int i = 2; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--vocoder") opts.VocoderCheckpointPath = args[++i];
+            else if (args[i] == "--precision") opts.TargetPrecision = args[++i];
+            else if (args[i] == "--gguf") opts.OutputGgufPath = args[++i];
+            else if (args[i] == "--name") opts.ModelName = args[++i];
+            else if (args[i] == "--project") opts.ProjectConfigPath = args[++i];
+            else if (args[i] == "--quant" && Enum.TryParse<GgufQuantType>(args[++i], true, out var q)) opts.GgufQuant = q;
+        }
+        var sum = VoiceModelPackager.PackageModel(opts, msg => Console.WriteLine($"[package] {msg}"));
+        Console.WriteLine(JsonSerializer.Serialize(sum, PrettyJson));
+        return 0;
+    }
+
+    private static int RunExportGguf(string[] args)
+    {
+        if (args.Length < 2) throw new ArgumentException("Usage: export-gguf <in.safetensors> <out.gguf> [--quant Q8_0|BF16|F16|F32] [--name <model_name>]");
+        string inSt = args[0], outGguf = args[1];
+        string? name = null;
+        var quant = GgufQuantType.Q8_0;
+        for (int i = 2; i < args.Length - 1; i++)
+        {
+            if (args[i] == "--name") name = args[++i];
+            else if (args[i] == "--quant" && Enum.TryParse<GgufQuantType>(args[++i], true, out var q)) quant = q;
+        }
+        var res = VoiceModelPackager.ExportGguf(inSt, outGguf, name, quant, msg => Console.WriteLine($"[gguf] {msg}"));
+        Console.WriteLine(JsonSerializer.Serialize(new { gguf_path = res.GgufPath, bytes = res.GgufBytes, tensors = res.ExportedTensors, quantized = res.QuantizedTensors, quant = quant.ToString() }, PrettyJson));
         return 0;
     }
 
@@ -159,14 +217,16 @@ Commands:
             if (args[i] == "--min-snr" && float.TryParse(args[i + 1], CultureInfo.InvariantCulture, out float parsed)) minSnr = parsed;
 
         IEnumerable<string> files = Directory.Exists(target)
-            ? Directory.EnumerateFiles(target, "*.wav", SearchOption.AllDirectories)
+            ? Directory.EnumerateFiles(target, "*.*", SearchOption.AllDirectories).Where(NativeWavCodec.IsSupportedAudioExtension)
             : [target];
 
         foreach (string f in files)
         {
-            WavAudioData wav = NativeWavCodec.ReadWav(f);
+            WavAudioData wav = NativeWavCodec.ReadAudioFile(f);
             VocalAudioProfile p = VocalDspProfiler.Analyze(wav, f, minSnr);
-            Console.WriteLine($"{Path.GetFileName(f)} | {p.SampleRate}Hz {p.OriginalChannels}ch {p.BitsPerSample}bit | {p.DurationSeconds:F2}s | RMS={p.RmsDbfs:F1}dBFS | Peak={p.PeakDbfs:F1}dBFS | SNR={p.EstimatedSnrDb:F1}dB | F0={p.MedianF0Hz:F1}Hz ({p.VoicedRatio:P0}) | Pass={p.PassesHygiene}");
+            VocalRangeProfile? r = VocalDspProfiler.AnalyzeVocalRange(wav);
+            string rangeTxt = r != null ? $" | Range={r.LowestNote}->{r.HighestNote} ({r.SpanOctaves:F2} oct, {r.VoiceClassification})" : "";
+            Console.WriteLine($"{Path.GetFileName(f)} | {p.SampleRate}Hz {p.OriginalChannels}ch {p.BitsPerSample}bit | {p.DurationSeconds:F2}s | RMS={p.RmsDbfs:F1}dBFS | Peak={p.PeakDbfs:F1}dBFS | SNR={p.EstimatedSnrDb:F1}dB | F0={p.MedianF0Hz:F1}Hz ({p.VoicedRatio:P0}){rangeTxt} | Pass={p.PassesHygiene}");
             foreach (string w in p.Warnings) Console.WriteLine($"  WARNING: {w}");
         }
         return 0;
@@ -327,8 +387,8 @@ Commands:
             else if (args[i] == "--ref") { refPath = args[++i]; }
         }
 
-        WavAudioData src = NativeWavCodec.ReadWav(inPath);
-        WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
+        WavAudioData src = NativeWavCodec.ReadAudioFile(inPath);
+        WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadAudioFile(refPath) : null;
         VoiceConversionResult res = VocalDspProfiler.ConvertVoice(src, opts, refWav);
         NativeWavCodec.WriteWavPcm16(outPath, res.Audio, 24000);
         Console.WriteLine($"Converted {res.DurationSeconds:F2}s | F0 {res.SourceMedianF0Hz:F1}Hz -> {res.OutputMedianF0Hz:F1}Hz (pitch={opts.PitchShiftSemitones:+0.#;-0.#;0}st, formant={opts.FormantShiftSemitones:+0.#;-0.#;0}st) -> {outPath}");

@@ -115,6 +115,38 @@ public static class VocalBlueprint
     }
 
     /// <summary>
+    /// Initializes a clean-room Vocal Forge model creation workspace matching Diffusion Forge's
+    /// 5-step project layout (raw_audio/, dataset_24k/, out/, vocal_project.vfproj.json, train_vocal_kernel.py).
+    /// </summary>
+    public static VoiceProjectInitResult InitProject(
+        string projectDir,
+        string? projectName = null,
+        VocalModelArchitecture arch = VocalModelArchitecture.HavenVoice)
+    {
+        string fullDir = Path.GetFullPath(projectDir);
+        string rawDir = Path.Combine(fullDir, "raw_audio");
+        string curatedDir = Path.Combine(fullDir, "dataset_24k");
+        string outDir = Path.Combine(fullDir, "out");
+
+        Directory.CreateDirectory(fullDir);
+        Directory.CreateDirectory(rawDir);
+        Directory.CreateDirectory(curatedDir);
+        Directory.CreateDirectory(outDir);
+
+        var cfg = CreatePreset(arch);
+        if (!string.IsNullOrWhiteSpace(projectName))
+            cfg.ProjectName = projectName.Trim();
+        else
+            cfg.ProjectName = Path.GetFileName(fullDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+
+        string projFile = Path.Combine(fullDir, "vocal_project.vfproj.json");
+        SaveProject(projFile, cfg);
+        string kernelPath = EmitTrainingKernel(cfg, curatedDir, outDir);
+
+        return new VoiceProjectInitResult(fullDir, projFile, cfg, rawDir, curatedDir, outDir, kernelPath);
+    }
+
+    /// <summary>
     /// Generates a self-contained single-file Python CUDA / Cloud TPU (torch_xla) Flow-Matching DiT training kernel
     /// with cross-attention phoneme conditioning, speaker/F0 AdaLN modulation, optional LoRA adapters, BF16 autocast,
     /// EMA weights, and SafeTensors checkpoint export matching Vocal Forge's manifest.jsonl dataset format.
@@ -347,6 +379,51 @@ class HavenVocalFlow(nn.Module):
         return self.vel_out(self.final_norm(h))
 
 
+class ResBlock1D(nn.Module):
+    def __init__(self, channels: int, kernel_size: int = 3, dilation: int = 1):
+        super().__init__()
+        pad = (kernel_size * dilation - dilation) // 2
+        self.c1 = nn.Conv1d(channels, channels, kernel_size, padding=pad, dilation=dilation)
+        self.c2 = nn.Conv1d(channels, channels, kernel_size, padding=kernel_size // 2)
+
+    def forward(self, x):
+        h = F.leaky_relu(x, 0.1)
+        h = F.leaky_relu(self.c1(h), 0.1)
+        return x + self.c2(h)
+
+
+class HavenNeuralVocoder(nn.Module):
+    # Clean-room HiFi-style neural mel-to-24kHz waveform generator (hop=256 = 8x8x4 upsampling).
+    def __init__(self, mel_bins: int = 80, base_ch: int = 256):
+        super().__init__()
+        self.conv_pre = nn.Conv1d(mel_bins, base_ch, kernel_size=7, padding=3)
+        self.up1 = nn.ConvTranspose1d(base_ch, base_ch // 2, kernel_size=16, stride=8, padding=4)
+        self.res1 = nn.Sequential(ResBlock1D(base_ch // 2, 3, 1), ResBlock1D(base_ch // 2, 3, 3))
+        self.up2 = nn.ConvTranspose1d(base_ch // 2, base_ch // 4, kernel_size=16, stride=8, padding=4)
+        self.res2 = nn.Sequential(ResBlock1D(base_ch // 4, 3, 1), ResBlock1D(base_ch // 4, 3, 3))
+        self.up3 = nn.ConvTranspose1d(base_ch // 4, base_ch // 8, kernel_size=8, stride=4, padding=2)
+        self.res3 = nn.Sequential(ResBlock1D(base_ch // 8, 3, 1), ResBlock1D(base_ch // 8, 3, 3))
+        self.conv_post = nn.Conv1d(base_ch // 8, 1, kernel_size=7, padding=3)
+
+    def forward(self, mel_bt):
+        # mel_bt: [B, T, MelBins] -> [B, MelBins, T] -> [B, T*256]
+        x = self.conv_pre(mel_bt.transpose(1, 2))
+        x = self.res1(self.up1(F.leaky_relu(x, 0.1)))
+        x = self.res2(self.up2(F.leaky_relu(x, 0.1)))
+        x = self.res3(self.up3(F.leaky_relu(x, 0.1)))
+        return torch.tanh(self.conv_post(F.leaky_relu(x, 0.1))).squeeze(1)
+
+
+def multi_res_stft_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    loss = F.l1_loss(pred, target)
+    for n_fft, hop in ((512, 128), (1024, 256)):
+        win = torch.hann_window(n_fft, device=pred.device, dtype=pred.dtype)
+        sp = torch.stft(pred.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
+        st = torch.stft(target.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
+        loss = loss + F.l1_loss(torch.log(sp.clamp(min=1e-5)), torch.log(st.clamp(min=1e-5)))
+    return loss
+
+
 def save_safetensors_compat(model: nn.Module, path: Path, metadata: dict):
     try:
         from safetensors.torch import save_file
@@ -356,14 +433,16 @@ def save_safetensors_compat(model: nn.Module, path: Path, metadata: dict):
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Vocal Forge CUDA/TPU Flow-Matching DiT Trainer")
+    ap = argparse.ArgumentParser(description="Vocal Forge CUDA/TPU From-Scratch Voice Model Trainer (Acoustic DiT + Neural Vocoder)")
     ap.add_argument("--data", default=CFG["dataset_dir"])
     ap.add_argument("--out", default=CFG["out_dir"])
+    ap.add_argument("--phase", choices=["acoustic", "vocoder", "all"], default="all")
     ap.add_argument("--steps", type=int, default=1000)
+    ap.add_argument("--vocoder-steps", type=int, default=600)
     ap.add_argument("--batch-size", type=int, default=8)
     ap.add_argument("--lr", type=float, default=CFG["lr"])
     ap.add_argument("--tpu", action="store_true", help="Enable Google Cloud TPU via torch_xla")
-    ap.add_argument("--dry-run", action="store_true", help="Instantiate model and report parameters without training")
+    ap.add_argument("--dry-run", action="store_true", help="Instantiate models and report parameters without training")
     args = ap.parse_args()
 
     xm = None
@@ -377,63 +456,108 @@ def main():
 
     if args.dry_run:
         model = HavenVocalFlow().to(device)
+        voc = HavenNeuralVocoder(CFG["mel_bins"]).to(device)
         total = sum(p.numel() for p in model.parameters())
         trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
-        print(f"[VocalForge Kernel] device={device} arch={CFG['architecture']} total={total:,} trainable={trainable:,}")
+        voc_p = sum(p.numel() for p in voc.parameters())
+        print(f"[VocalForge Kernel] device={device} arch={CFG['architecture']} dit={total:,} (trainable={trainable:,}) vocoder={voc_p:,}")
         return
 
     ds = VocalManifestDataset(args.data)
-    loader = DataLoader(ds, batch_size=min(args.batch_size, len(ds)), shuffle=True, collate_fn=collate_vocal_batch)
-    model = HavenVocalFlow(num_speakers=max(64, len(ds.speakers))).to(device)
-    ema_model = copy.deepcopy(model).eval()
-
-    trainable_params = [p for p in model.parameters() if p.requires_grad]
-    opt = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=1e-4)
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
+    meta = {"engine": "VocalForge", "architecture": CFG["architecture"], "sample_rate": str(CFG["sample_rate"]), "speakers": ",".join(ds.speakers.keys())}
 
-    print(f"[VocalForge Kernel] device={device} utterances={len(ds)} speakers={len(ds.speakers)} steps={args.steps}")
-    step = 0
-    t0 = time.time()
-    while step < args.steps:
-        for mels, mel_mask, toks, spks, f0s in loader:
-            step += 1
-            mels, mel_mask, toks, spks, f0s = mels.to(device), mel_mask.to(device), toks.to(device), spks.to(device), f0s.to(device)
-            x0 = torch.randn_like(mels)
-            t = torch.rand(mels.size(0), device=device) * 0.96 + 0.02
-            t_b = t.view(-1, 1, 1)
-            xt = (1.0 - t_b) * x0 + t_b * mels
-            target_v = mels - x0
+    if args.phase in ("acoustic", "all"):
+        loader = DataLoader(ds, batch_size=min(args.batch_size, len(ds)), shuffle=True, collate_fn=collate_vocal_batch)
+        model = HavenVocalFlow(num_speakers=max(64, len(ds.speakers))).to(device)
+        ema_model = copy.deepcopy(model).eval()
 
-            opt.zero_grad(set_to_none=True)
-            use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-            with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-                pred_v = model(xt, t, toks, spks, f0s)
-                sq_err = ((pred_v - target_v) ** 2).mean(dim=-1) * mel_mask
-                loss = sq_err.sum() / mel_mask.sum().clamp(min=1.0)
+        trainable_params = [p for p in model.parameters() if p.requires_grad]
+        opt = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=1e-4)
 
-            loss.backward()
-            torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+        print(f"[VocalForge Acoustic DiT] device={device} utterances={len(ds)} speakers={len(ds.speakers)} steps={args.steps}")
+        step = 0
+        t0 = time.time()
+        while step < args.steps:
+            for mels, mel_mask, toks, spks, f0s in loader:
+                step += 1
+                mels, mel_mask, toks, spks, f0s = mels.to(device), mel_mask.to(device), toks.to(device), spks.to(device), f0s.to(device)
+                x0 = torch.randn_like(mels)
+                t = torch.rand(mels.size(0), device=device) * 0.96 + 0.02
+                t_b = t.view(-1, 1, 1)
+                xt = (1.0 - t_b) * x0 + t_b * mels
+                target_v = mels - x0
+
+                opt.zero_grad(set_to_none=True)
+                use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
+                with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    pred_v = model(xt, t, toks, spks, f0s)
+                    sq_err = ((pred_v - target_v) ** 2).mean(dim=-1) * mel_mask
+                    loss = sq_err.sum() / mel_mask.sum().clamp(min=1.0)
+
+                loss.backward()
+                torch.nn.utils.clip_grad_norm_(trainable_params, 1.0)
+                if xm is not None:
+                    xm.optimizer_step(opt)
+                    xm.mark_step()
+                else:
+                    opt.step()
+
+                decay = min(0.995, (step + 1) / (step + 10))
+                with torch.no_grad():
+                    for ep, p in zip(ema_model.parameters(), model.parameters()):
+                        ep.mul_(decay).add_(p, alpha=1.0 - decay)
+
+                if step == 1 or step % 50 == 0 or step >= args.steps:
+                    print(f"Acoustic Step {step}/{args.steps} | FlowLoss={loss.item():.4f} | elapsed={time.time()-t0:.1f}s")
+                if step >= args.steps:
+                    break
+
+        out_path = out_dir / "haven_vocal_dit.safetensors"
+        save_safetensors_compat(ema_model, out_path, meta)
+        print(f"[VocalForge Kernel] Saved Acoustic Flow DiT EMA -> {out_path}")
+
+    if args.phase in ("vocoder", "all"):
+        voc = HavenNeuralVocoder(CFG["mel_bins"]).to(device)
+        vopt = torch.optim.AdamW(voc.parameters(), lr=2e-4, betas=(0.8, 0.99))
+        mel_bank = ds.mel_bank.to(device)
+        hann = ds.hann.to(device)
+        seg_frames = 32
+        seg_samples = seg_frames * CFG["hop_length"]
+        print(f"[VocalForge Neural Vocoder] device={device} steps={args.vocoder_steps} seg_samples={seg_samples}")
+        t0 = time.time()
+        for vstep in range(1, args.vocoder_steps + 1):
+            wavs = []
+            for _ in range(min(args.batch_size, len(ds))):
+                rec = ds.entries[(vstep + len(wavs)) % len(ds.entries)]
+                w = read_wav_mono(ds.root / rec["AudioRelativePath"])
+                if w.numel() < seg_samples:
+                    w = F.pad(w, (0, seg_samples - w.numel()))
+                else:
+                    off = torch.randint(0, w.numel() - seg_samples + 1, (1,)).item()
+                    w = w[off : off + seg_samples]
+                wavs.append(w)
+            batch_wav = torch.stack(wavs, dim=0).to(device)
+            stft = torch.stft(batch_wav, n_fft=CFG["fft_size"], hop_length=CFG["hop_length"], window=hann, return_complex=True, center=True)
+            mel = torch.log(torch.clamp(torch.einsum("mf,bft->bmt", mel_bank, stft.abs()), min=1e-5))[:, :, :seg_frames].transpose(1, 2)
+            vopt.zero_grad(set_to_none=True)
+            pred_wav = voc(mel)
+            min_len = min(pred_wav.size(1), batch_wav.size(1))
+            vloss = multi_res_stft_loss(pred_wav[:, :min_len], batch_wav[:, :min_len])
+            vloss.backward()
+            torch.nn.utils.clip_grad_norm_(voc.parameters(), 1.0)
             if xm is not None:
-                xm.optimizer_step(opt)
+                xm.optimizer_step(vopt)
                 xm.mark_step()
             else:
-                opt.step()
+                vopt.step()
+            if vstep == 1 or vstep % 50 == 0 or vstep >= args.vocoder_steps:
+                print(f"Vocoder Step {vstep}/{args.vocoder_steps} | StftLoss={vloss.item():.4f} | elapsed={time.time()-t0:.1f}s")
 
-            decay = min(0.995, (step + 1) / (step + 10))
-            with torch.no_grad():
-                for ep, p in zip(ema_model.parameters(), model.parameters()):
-                    ep.mul_(decay).add_(p, alpha=1.0 - decay)
-
-            if step == 1 or step % 50 == 0 or step >= args.steps:
-                print(f"Step {step}/{args.steps} | FlowLoss={loss.item():.4f} | elapsed={time.time()-t0:.1f}s")
-            if step >= args.steps:
-                break
-
-    meta = {"engine": "VocalForge", "architecture": CFG["architecture"], "sample_rate": str(CFG["sample_rate"]), "speakers": ",".join(ds.speakers.keys())}
-    out_path = out_dir / "haven_vocal_dit.safetensors"
-    save_safetensors_compat(ema_model, out_path, meta)
-    print(f"[VocalForge Kernel] Saved EMA checkpoint -> {out_path}")
+        voc_path = out_dir / "haven_vocal_vocoder.safetensors"
+        save_safetensors_compat(voc, voc_path, meta)
+        print(f"[VocalForge Kernel] Saved Neural Vocoder -> {voc_path}")
 
 
 if __name__ == "__main__":
