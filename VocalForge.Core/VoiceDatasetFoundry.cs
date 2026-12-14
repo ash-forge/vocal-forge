@@ -186,14 +186,14 @@ public static class VoiceDatasetFoundry
         int duplicateSkipped = 0;
         double totalDuration = 0.0;
 
-        log?.Invoke($"Scanning '{sourceDir}': found {wavFiles.Count} WAV file(s).");
+        log?.Invoke($"Scanning '{sourceDir}': found {wavFiles.Count} audio file(s).");
 
         foreach (string file in wavFiles)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                WavAudioData raw = NativeWavCodec.ReadWav(file);
+                WavAudioData raw = NativeWavCodec.ReadAudioFile(file);
                 float[] resampled = raw.SampleRate == config.SampleRate
                     ? raw.MonoSamples
                     : NativeWavCodec.ResampleSinc(raw.MonoSamples, raw.SampleRate, config.SampleRate);
@@ -447,8 +447,13 @@ public static class VoiceDatasetFoundry
             string dir = stack.Pop();
             try
             {
-                foreach (string file in Directory.EnumerateFiles(dir, "*.wav"))
-                    results.Add(file);
+                bool hasFfmpeg = !string.IsNullOrWhiteSpace(NativeWavCodec.FindFfmpegPath());
+                foreach (string file in Directory.EnumerateFiles(dir))
+                {
+                    if (file.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) ||
+                        (hasFfmpeg && NativeWavCodec.IsSupportedAudioExtension(file)))
+                        results.Add(file);
+                }
 
                 foreach (string sub in Directory.EnumerateDirectories(dir))
                 {

@@ -276,12 +276,12 @@
     <div class="card">
       <h2>Audio Hygiene Profiler, Waveform &amp; 80-Bin Mel Spectrogram</h2>
       <div id="wav-dropzone" class="dropzone">
-        <strong>Drop a .WAV file here</strong> or click to select (PCM 8/16/24/32-bit or Float32, up to 32 MB)
-        <input id="wav-file-input" type="file" accept=".wav,audio/wav" style="display:none;" />
+        <strong>Drop an audio file here</strong> or click to select (.WAV natively, or .M4A / .MP3 / .FLAC / .OGG via local ffmpeg, up to 32 MB)
+        <input id="wav-file-input" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,audio/*" style="display:none;" />
       </div>
       <div class="row">
-        <div class="field"><label>Or audit a local .wav path on host</label><input id="audit-path" placeholder="C:\audio\sample.wav" /></div>
-        <button class="btn btn-primary" id="btn-audit-path" style="align-self:flex-end;">Analyze Path</button>
+        <div class="field"><label>Or audit a local audio path on host (.wav, .m4a, .mp3, .flac, .ogg)</label><input id="audit-path" placeholder="D:\daniel-vocials\sample.m4a" /></div>
+        <button class="btn btn-primary" id="btn-audit-path" style="align-self:flex-end;">Analyze Audio</button>
       </div>
       <div id="audit-badges" class="row" style="margin-top:14px;"></div>
       <audio id="audit-player" controls style="display:none;"></audio>
@@ -477,6 +477,31 @@
         <button class="btn" id="btn-bl-save" style="border-color:var(--ok);color:var(--ok);">💾 Save Named Companion Voice</button>
       </div>
 
+      <div style="border-top:1px solid var(--border);padding-top:12px;margin-bottom:12px;">
+        <div class="row" style="margin-bottom:8px;">
+          <div class="field" style="flex:2;">
+            <label>🎯 Acoustic Voice Matcher — Reference Audio Path (.wav, .m4a, .mp3, .flac, .ogg)</label>
+            <input id="bl-ref-path" placeholder="D:\daniel-vocials\2026_12_13_20_43_00.m4a" />
+          </div>
+          <div class="field" style="max-width:140px;">
+            <label>Register Filter</label>
+            <select id="bl-ref-gender">
+              <option value="auto">Auto (All)</option>
+              <option value="male_us">Male (US)</option>
+              <option value="female_us">Female (US)</option>
+              <option value="male">Male (US+UK)</option>
+              <option value="female">Female (US+UK)</option>
+            </select>
+          </div>
+          <div class="row" style="align-self:flex-end;">
+            <button class="btn" id="btn-bl-match-path">🎯 Match Path</button>
+            <button class="btn" id="btn-bl-match-upload">📂 Upload to Match</button>
+            <input id="bl-ref-file" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,audio/*" style="display:none;" />
+          </div>
+        </div>
+        <div id="bl-match-out" class="muted" style="font-size:0.8rem;"></div>
+      </div>
+
       <div id="bl-presets-list" class="muted">Loading saved companion presets...</div>
     </div>
 
@@ -484,8 +509,8 @@
       <h2>Voice-to-Voice Conversion, Pitch &amp; Formant Shifter</h2>
       <p class="muted" style="margin-top:0;">Transform any existing vocal recording with independent pitch transposition, vocal-tract formant scaling (no chipmunking), singing vibrato, and optional target speaker timbre transfer.</p>
       <div id="vc-dropzone" class="dropzone">
-        <strong>Drop source .WAV here to convert</strong> or click to choose a file
-        <input id="vc-file-input" type="file" accept=".wav,audio/wav" style="display:none;" />
+        <strong>Drop source audio here to convert</strong> or click to choose (.WAV, .M4A, .MP3, .FLAC, .OGG)
+        <input id="vc-file-input" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,audio/*" style="display:none;" />
       </div>
       <div class="row" style="margin-bottom:12px;">
         <div class="field"><label>Or local source .wav path</label><input id="vc-src" placeholder="C:\audio\source_vocal.wav" /></div>
@@ -1070,7 +1095,8 @@ document.getElementById('btn-mic-send-foundry').addEventListener('click', () => 
 // ───────────────────── AUDIO LAB ─────────────────────
 function renderAuditResult(data) {
   const p = data.profile;
-  document.getElementById('audit-json').textContent = JSON.stringify(p, null, 2);
+  const r = data.vocal_range;
+  document.getElementById('audit-json').textContent = JSON.stringify(r ? { profile: p, vocal_range: r } : p, null, 2);
   const badges = [
     `<span class="badge ${p.PassesHygiene ? 'b-ok' : 'b-warn'}">${p.PassesHygiene ? '✓ Hygiene Pass' : '⚠ Warnings: ' + p.Warnings.length}</span>`,
     `<span class="badge b-info">${p.SampleRate} Hz · ${p.OriginalChannels}ch · ${p.BitsPerSample}-bit</span>`,
@@ -1079,6 +1105,9 @@ function renderAuditResult(data) {
     `<span class="badge b-info">F0 ${p.MedianF0Hz.toFixed(1)} Hz (${Math.round(p.VoicedRatio * 100)}% voiced)</span>`,
     `<span class="badge ${p.ClippedSamples > 0 ? 'b-err' : 'b-ok'}">Clipped: ${p.ClippedSamples}</span>`
   ];
+  if (r && r.SustainedFrames > 0) {
+    badges.push(`<span class="badge b-ok">🎵 Range: ${escHtml(r.LowestNote)} → ${escHtml(r.HighestNote)} (${Number(r.SpanOctaves).toFixed(2)} oct) · ${escHtml(r.VoiceClassification)} · Tessitura ${escHtml(r.TessituraLowNote)}–${escHtml(r.TessituraHighNote)}</span>`);
+  }
   document.getElementById('audit-badges').innerHTML = badges.join('');
   drawWaveform(document.getElementById('wf-canvas'), data.waveform_min, data.waveform_max);
   drawMelHeatmap(document.getElementById('mel-canvas'), data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
@@ -1286,6 +1315,59 @@ document.getElementById('vc-blend').addEventListener('input', e => { document.ge
     } catch (e) { toast('Save preset error: ' + e.message); }
   });
 
+  function applyVoiceMatchResult(m) {
+    if (!m) return;
+    loadPresetIntoUi({
+      Name: document.getElementById('bl-name').value.trim() || 'matched_voice',
+      Recipe: m.RecommendedRecipe,
+      Speed: 1.0,
+      PitchSemitones: m.RecommendedPitchSemitones || 0,
+      FormantSemitones: m.RecommendedFormantSemitones || 0,
+      Notes: `Matched from ${m.ReferenceName}`
+    });
+    document.getElementById('sy-spk').value = m.RecommendedRecipe;
+    const rangeTxt = m.VocalRange ? ` · Range ${m.VocalRange.LowestNote}→${m.VocalRange.HighestNote} (${m.VocalRange.VoiceClassification})` : '';
+    const topStr = (m.TopMatches || []).slice(0, 4).map(t => `${t.Voice} (${t.Similarity}%)`).join(', ');
+    document.getElementById('bl-match-out').innerHTML =
+      `<span class="badge b-ok">✓ Matched: ${escHtml(m.RecommendedRecipe)}</span> ` +
+      `<span class="muted">Ref F0 ${m.ReferenceF0Hz} Hz${escHtml(rangeTxt)} · Top: ${escHtml(topStr)}</span>`;
+    toast('Acoustic voice match loaded into Blender!');
+  }
+
+  document.getElementById('btn-bl-match-path')?.addEventListener('click', async () => {
+    try {
+      const path = document.getElementById('bl-ref-path').value.trim();
+      if (!path) { toast('Enter a local audio file path first.'); return; }
+      const gender = document.getElementById('bl-ref-gender').value || 'auto';
+      document.getElementById('bl-match-out').textContent = 'Analyzing voice timbre & matching against Kokoro studio voices...';
+      const data = await apiJson('/api/voices/match-reference', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path, gender })
+      });
+      applyVoiceMatchResult(data.match);
+    } catch (e) { toast('Match error: ' + e.message); document.getElementById('bl-match-out').textContent = 'Error: ' + e.message; }
+  });
+
+  document.getElementById('btn-bl-match-upload')?.addEventListener('click', () => document.getElementById('bl-ref-file')?.click());
+  document.getElementById('bl-ref-file')?.addEventListener('change', async (ev) => {
+    const file = ev.target.files?.[0];
+    if (!file) return;
+    try {
+      document.getElementById('bl-match-out').textContent = `Uploading & matching ${file.name}...`;
+      const buf = await file.arrayBuffer();
+      const hdrs = {
+        'Content-Type': 'application/octet-stream',
+        'X-File-Name': file.name,
+        'X-Gender': document.getElementById('bl-ref-gender').value || 'auto'
+      };
+      const res = await fetch('/api/voices/match-reference/upload', { method: 'POST', headers: authHeaders(hdrs), body: buf });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+      applyVoiceMatchResult(data.match);
+    } catch (e) { toast('Match error: ' + e.message); document.getElementById('bl-match-out').textContent = 'Error: ' + e.message; }
+  });
+
 document.getElementById('btn-g2p-preview').addEventListener('click', async () => {
   try {
     const data = await apiJson('/api/g2p', {
@@ -1360,7 +1442,8 @@ async function uploadWavForConvert(file) {
     toast('Converting ' + file.name + '...');
     const buf = await file.arrayBuffer();
     const hdrs = {
-      'Content-Type': 'audio/wav',
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': file.name,
       'X-Pitch': document.getElementById('vc-pitch').value,
       'X-Formant': document.getElementById('vc-formant').value,
       'X-Vibrato': document.getElementById('vc-vib').value,

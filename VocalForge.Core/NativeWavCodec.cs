@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial
 
 using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -14,6 +16,157 @@ namespace VocalForge.Core;
 public static class NativeWavCodec
 {
     public const int MaxSupportedSampleRate = 768_000;
+
+    private static readonly HashSet<string> SupportedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".wav", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".webm", ".wma"
+    };
+
+    private static string? _cachedFfmpegPath;
+    private static bool _ffmpegSearched;
+
+    public static bool IsSupportedAudioExtension(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return false;
+        string ext = Path.GetExtension(path);
+        return !string.IsNullOrEmpty(ext) && SupportedExtensions.Contains(ext);
+    }
+
+    public static string? FindFfmpegPath()
+    {
+        if (_ffmpegSearched) return _cachedFfmpegPath;
+        _ffmpegSearched = true;
+
+        bool isWin = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+        string exeName = isWin ? "ffmpeg.exe" : "ffmpeg";
+
+        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            try
+            {
+                string candidate = Path.Combine(dir, exeName);
+                if (File.Exists(candidate))
+                {
+                    _cachedFfmpegPath = Path.GetFullPath(candidate);
+                    return _cachedFfmpegPath;
+                }
+            }
+            catch { }
+        }
+
+        if (isWin)
+        {
+            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+            string[] extra =
+            [
+                Path.Combine(localApp, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+                @"C:\ffmpeg\bin\ffmpeg.exe",
+                @"C:\Program Files\ffmpeg\bin\ffmpeg.exe"
+            ];
+            foreach (string c in extra)
+            {
+                if (File.Exists(c))
+                {
+                    _cachedFfmpegPath = Path.GetFullPath(c);
+                    return _cachedFfmpegPath;
+                }
+            }
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Reads any supported audio file (.wav natively; .m4a, .mp3, .flac, .ogg, .opus, .aac, .webm, .wma
+    /// via automatic local ffmpeg transcode to 24 kHz mono PCM16 WAV).
+    /// </summary>
+    public static WavAudioData ReadAudioFile(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            throw new FileNotFoundException("Audio file not found.", path);
+
+        if (path.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+            return ReadWav(path);
+
+        return TranscodeWithFfmpeg(path);
+    }
+
+    /// <summary>
+    /// Decodes raw audio bytes (.wav natively via RIFF/WAVE header, or .m4a/.mp3/.flac/.ogg via ffmpeg).
+    /// </summary>
+    public static WavAudioData DecodeAudioBytes(byte[] bytes, string? fileNameHint = null)
+    {
+        if (bytes.Length >= 12 && bytes.AsSpan(0, 4).SequenceEqual("RIFF"u8) && bytes.AsSpan(8, 4).SequenceEqual("WAVE"u8))
+            return DecodeWav(bytes);
+
+        string ext = !string.IsNullOrWhiteSpace(fileNameHint) ? Path.GetExtension(fileNameHint) : "";
+        if (string.IsNullOrWhiteSpace(ext) || !SupportedExtensions.Contains(ext))
+            ext = ".m4a";
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vf_dec_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string inPath = Path.Combine(tempDir, "input" + ext);
+            File.WriteAllBytes(inPath, bytes);
+            return TranscodeWithFfmpeg(inPath);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
+
+    private static WavAudioData TranscodeWithFfmpeg(string inputPath)
+    {
+        string? ffmpeg = FindFfmpegPath();
+        if (string.IsNullOrWhiteSpace(ffmpeg))
+            throw new NotSupportedException($"Non-WAV format '{Path.GetExtension(inputPath)}' requires ffmpeg on PATH (or convert to .wav).");
+
+        string tempDir = Path.Combine(Path.GetTempPath(), $"vf_ff_{Guid.NewGuid():N}");
+        Directory.CreateDirectory(tempDir);
+        try
+        {
+            string outWav = Path.Combine(tempDir, "decoded_24k.wav");
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpeg,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            psi.ArgumentList.Add("-hide_banner");
+            psi.ArgumentList.Add("-loglevel");
+            psi.ArgumentList.Add("error");
+            psi.ArgumentList.Add("-y");
+            psi.ArgumentList.Add("-i");
+            psi.ArgumentList.Add(inputPath);
+            psi.ArgumentList.Add("-ac");
+            psi.ArgumentList.Add("1");
+            psi.ArgumentList.Add("-ar");
+            psi.ArgumentList.Add("24000");
+            psi.ArgumentList.Add("-c:a");
+            psi.ArgumentList.Add("pcm_s16le");
+            psi.ArgumentList.Add(outWav);
+
+            using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ffmpeg.");
+            string stderr = proc.StandardError.ReadToEnd();
+            if (!proc.WaitForExit(45_000))
+            {
+                try { proc.Kill(entireProcessTree: true); } catch { }
+                throw new TimeoutException("ffmpeg audio decode timed out after 45 seconds.");
+            }
+            if (proc.ExitCode != 0 || !File.Exists(outWav))
+                throw new InvalidDataException($"ffmpeg failed to decode '{Path.GetFileName(inputPath)}': {stderr.Trim()}");
+
+            return ReadWav(outWav);
+        }
+        finally
+        {
+            try { Directory.Delete(tempDir, recursive: true); } catch { }
+        }
+    }
 
     public static WavAudioData ReadWav(string path)
     {

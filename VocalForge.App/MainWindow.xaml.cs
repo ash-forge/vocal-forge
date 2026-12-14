@@ -222,7 +222,7 @@ public partial class MainWindow : Window
         if (e.Data.GetData(DataFormats.FileDrop) is not string[] files || files.Length == 0) return;
 
         string first = files[0];
-        if (first.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
+        if (NativeWavCodec.IsSupportedAudioExtension(first))
         {
             SelectNav("audio");
             AuditPathBox.Text = first;
@@ -415,13 +415,13 @@ public partial class MainWindow : Window
 
     private void OnBrowseVcSrcClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "WAV Audio (*.wav)|*.wav|All Files (*.*)|*.*" };
+        var dlg = new OpenFileDialog { Filter = "Audio Files (*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac)|*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac|All Files (*.*)|*.*" };
         if (dlg.ShowDialog() == true) VcSrcBox.Text = dlg.FileName;
     }
 
     private void OnBrowseVcRefClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "WAV Audio (*.wav)|*.wav|All Files (*.*)|*.*" };
+        var dlg = new OpenFileDialog { Filter = "Audio Files (*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac)|*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac|All Files (*.*)|*.*" };
         if (dlg.ShowDialog() == true) VcRefBox.Text = dlg.FileName;
     }
 
@@ -465,8 +465,8 @@ public partial class MainWindow : Window
             string outWav = Path.Combine(Path.GetTempPath(), $"vocal_forge_vc_{Guid.NewGuid():N}.wav");
             var res = await Task.Run(() =>
             {
-                WavAudioData srcWav = NativeWavCodec.ReadWav(src);
-                WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
+                WavAudioData srcWav = NativeWavCodec.ReadAudioFile(src);
+                WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadAudioFile(refPath) : null;
                 var conv = VocalDspProfiler.ConvertVoice(srcWav, opts, refWav);
                 NativeWavCodec.WriteWavPcm16(outWav, conv.Audio, 24000);
                 var (rows, cols, heat) = VocalDspProfiler.ComputeMelHeatmap(conv.LogMel, 200, 40);
@@ -531,7 +531,7 @@ public partial class MainWindow : Window
 
     private async void OnBrowseAuditWavClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "WAV Audio (*.wav)|*.wav|All Files (*.*)|*.*" };
+        var dlg = new OpenFileDialog { Filter = "Audio Files (*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac)|*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac|All Files (*.*)|*.*" };
         if (dlg.ShowDialog() == true)
         {
             AuditPathBox.Text = dlg.FileName;
@@ -548,22 +548,22 @@ public partial class MainWindow : Window
     {
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
         {
-            AuditOutputBox.Text = "Select an existing .wav file first.";
+            AuditOutputBox.Text = "Select an existing audio file (.wav, .m4a, .mp3, .flac, .ogg) first.";
             return;
         }
 
-        AuditOutputBox.Text = "Analyzing audio DSP, waveform peaks, 80-bin log-mel & F0 pitch contour...";
+        AuditOutputBox.Text = "Analyzing audio DSP, waveform peaks, 80-bin log-mel & musical vocal range...";
         try
         {
             var viz = await Task.Run(() =>
             {
-                WavAudioData wav = NativeWavCodec.ReadWav(path);
+                WavAudioData wav = NativeWavCodec.ReadAudioFile(path);
                 return VocalDspProfiler.AnalyzeWithVisualization(wav, path);
             });
 
             var p = viz.Profile;
-            AuditOutputBox.Text = JsonSerializer.Serialize(p, PrettyJson);
-            RenderAuditBadges(p);
+            AuditOutputBox.Text = JsonSerializer.Serialize(viz.VocalRange != null ? new { profile = p, vocal_range = viz.VocalRange } : (object)p, PrettyJson);
+            RenderAuditBadges(p, viz.VocalRange);
             AuditWaveformImg.Source = RenderWaveformBitmap(viz.WaveformMin, viz.WaveformMax, 520, 150);
             AuditMelImg.Source = RenderMelBitmap(viz.MelHeatmapRows, viz.MelHeatmapCols, viz.MelHeatmapBytes, viz.F0ContourHz, 520, 150);
         }
@@ -585,7 +585,7 @@ public partial class MainWindow : Window
         catch { }
     }
 
-    private void RenderAuditBadges(VocalAudioProfile p)
+    private void RenderAuditBadges(VocalAudioProfile p, VocalRangeProfile? range = null)
     {
         AuditBadgesPanel.Children.Clear();
         AddBadge(AuditBadgesPanel, p.PassesHygiene ? "✓ Hygiene Pass" : $"⚠ Warnings: {p.Warnings.Count}",
@@ -596,6 +596,8 @@ public partial class MainWindow : Window
         AddBadge(AuditBadgesPanel, $"F0 {p.MedianF0Hz:F1} Hz ({Math.Round(p.VoicedRatio * 100)}% voiced)", "#0F2A42", "#38BDF8");
         AddBadge(AuditBadgesPanel, $"Clipped: {p.ClippedSamples}",
             p.ClippedSamples > 0 ? "#3F151A" : "#103A2E", p.ClippedSamples > 0 ? "#F87171" : "#34D399");
+        if (range != null && range.SustainedFrames > 0)
+            AddBadge(AuditBadgesPanel, $"🎵 {range.LowestNote}→{range.HighestNote} ({range.SpanOctaves:F2} oct · {range.VoiceClassification})", "#103A2E", "#34D399");
     }
 
     private static void AddBadge(Panel panel, string text, string bgHex, string fgHex)
@@ -1131,7 +1133,7 @@ public partial class MainWindow : Window
 
     private void OnBrowseSynthRefClick(object sender, RoutedEventArgs e)
     {
-        var dlg = new OpenFileDialog { Filter = "WAV Audio (*.wav)|*.wav|All Files (*.*)|*.*" };
+        var dlg = new OpenFileDialog { Filter = "Audio Files (*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac)|*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac|All Files (*.*)|*.*" };
         if (dlg.ShowDialog() == true) SynthRefBox.Text = dlg.FileName;
     }
 
@@ -1356,6 +1358,60 @@ public partial class MainWindow : Window
     {
         SynthSpeakerBox.Text = ComputeWpfBlendRecipe();
         OnSynthPlayClick(sender, e);
+    }
+
+    private async void OnBlendMatchReferenceClick(object sender, RoutedEventArgs e)
+    {
+        var dlg = new OpenFileDialog { Filter = "Audio Files (*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac)|*.wav;*.m4a;*.mp3;*.flac;*.ogg;*.opus;*.aac|All Files (*.*)|*.*" };
+        if (dlg.ShowDialog() != true) return;
+
+        SynthLogBox.Text = $"Analyzing {Path.GetFileName(dlg.FileName)} & matching against Kokoro studio voices...\n";
+        try
+        {
+            var match = await Task.Run(() =>
+            {
+                WavAudioData wav = NativeWavCodec.ReadAudioFile(dlg.FileName);
+                return NeuralKokoroEngine.MatchReferenceVoice(wav, Path.GetFileName(dlg.FileName), "auto");
+            });
+
+            _suppressBlendEvents = true;
+            try
+            {
+                SynthSpeakerBox.Text = match.RecommendedRecipe;
+                BlendRecipeBox.Text = match.RecommendedRecipe;
+                SynthPitchSlider.Value = Math.Clamp(match.RecommendedPitchSemitones, -12, 12);
+
+                var parts = match.RecommendedRecipe.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+                var parsed = new List<(string Voice, float Weight)>();
+                foreach (string part in parts.Take(3))
+                {
+                    int star = part.IndexOf('*');
+                    if (star > 0 && float.TryParse(part[..star].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float w))
+                        parsed.Add((part[(star + 1)..].Trim(), MathF.Max(0.05f, w)));
+                    else
+                        parsed.Add((part.Trim(), 1f));
+                }
+                float sum = MathF.Max(0.01f, parsed.Sum(x => x.Weight));
+                SetSlot(BlendVoiceACombo, BlendWeightASlider, parsed.Count > 0 ? parsed[0].Voice : "af_heart", parsed.Count > 0 ? parsed[0].Weight / sum * 100f : 100f);
+                SetSlot(BlendVoiceBCombo, BlendWeightBSlider, parsed.Count > 1 ? parsed[1].Voice : "af_bella", parsed.Count > 1 ? parsed[1].Weight / sum * 100f : 0f);
+                SetSlot(BlendVoiceCCombo, BlendWeightCSlider, parsed.Count > 2 ? parsed[2].Voice : "", parsed.Count > 2 ? parsed[2].Weight / sum * 100f : 0f);
+            }
+            finally
+            {
+                _suppressBlendEvents = false;
+            }
+            ComputeWpfBlendRecipe();
+
+            string rangeStr = match.VocalRange != null
+                ? $"Vocal Range: {match.VocalRange.LowestNote} -> {match.VocalRange.HighestNote} ({match.VocalRange.SpanOctaves:F2} oct, {match.VocalRange.VoiceClassification})\n"
+                : "";
+            string topStr = string.Join(", ", match.TopMatches.Take(4).Select(m => $"{m.Voice} ({m.Similarity:F1}%)"));
+            SynthLogBox.Text = $"Matched '{match.ReferenceName}' (F0={match.ReferenceF0Hz:F1} Hz, Centroid={match.ReferenceCentroidHz:F0} Hz)\n{rangeStr}Recommended Blend: {match.RecommendedRecipe}\nTop Matches: {topStr}";
+        }
+        catch (Exception ex)
+        {
+            SynthLogBox.Text = $"Voice match error: {ex.Message}";
+        }
     }
 
     private void OnBlendSavePresetClick(object sender, RoutedEventArgs e)

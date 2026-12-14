@@ -439,8 +439,146 @@ public static class VocalDspProfiler
         // Downsample F0 & energy contours to at most 160 points for compact JSON
         float[] f0Compact = DownsampleContour(f0, 160);
         float[] energyCompact = DownsampleContour(energyDb, 160);
+        VocalRangeProfile? vocalRange = AnalyzeVocalRange(wav);
 
-        return new VocalAuditVisualization(profile, wfMin, wfMax, f0Compact, energyCompact, rows, cols, heatmap);
+        return new VocalAuditVisualization(profile, wfMin, wfMax, f0Compact, energyCompact, rows, cols, heatmap, vocalRange);
+    }
+
+    public static string HzToMusicalNote(float hz)
+    {
+        if (!float.IsFinite(hz) || hz <= 20f) return "N/A";
+        ReadOnlySpan<string> names = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+        int midi = (int)Math.Round(69.0 + 12.0 * Math.Log2(hz / 440.0));
+        int noteIdx = ((midi % 12) + 12) % 12;
+        int octave = (int)Math.Floor(midi / 12.0) - 1;
+        return $"{names[noteIdx]}{octave}";
+    }
+
+    public static string ClassifyVoiceType(float lowHz, float medianHz, float highHz)
+    {
+        if (medianHz <= 0f) return "Unvoiced";
+        if (medianHz < 135f) return highHz >= 330f ? "Baritone" : "Bass";
+        if (medianHz < 185f) return highHz >= 415f ? "Baritenor" : "Baritone";
+        if (medianHz < 235f) return lowHz <= 125f ? "Baritenor" : (highHz >= 470f ? "Tenor / Alto" : "Tenor");
+        if (medianHz < 295f) return lowHz <= 155f ? "Tenor / Contralto" : "Mezzo-Soprano";
+        return "Soprano";
+    }
+
+    /// <summary>
+    /// High-resolution parallel YIN cumulative mean normalized difference (CMND) singing &amp; speech
+    /// vocal range analyzer (25 ms hop, sustained 6-frame stability filter) computing exact musical
+    /// note span (Low -> High), comfortable P5..P95 tessitura, octaves spanned, and voice classification.
+    /// </summary>
+    public static VocalRangeProfile? AnalyzeVocalRange(WavAudioData wav)
+    {
+        if (wav.MonoSamples.Length < 1024 || wav.SampleRate <= 0) return null;
+
+        float[] x = wav.SampleRate == 24000
+            ? wav.MonoSamples
+            : NativeWavCodec.ResampleSinc(wav.MonoSamples, wav.SampleRate, 24000);
+        int sr = 24000;
+        int win = (int)(sr * 0.045);    // 45 ms (1080 samples)
+        int hop = (int)(sr * 0.025);    // 25 ms (600 samples)
+        int minLag = (int)(sr / 1050.0); // ~C6
+        int maxLag = (int)(sr / 65.0);   // ~C2
+        int wsub = win - maxLag;
+        if (x.Length < win + hop || wsub <= 32) return null;
+
+        float rmsAll = ScalarMath.Rms(x);
+        float gate = MathF.Max(0.012f, rmsAll * 0.48f);
+
+        int nFrames = Math.Max(0, (x.Length - win) / hop);
+        float[] f0s = new float[nFrames];
+
+        Parallel.For(0, nFrames, f =>
+        {
+            int start = f * hop;
+            double mean = 0;
+            for (int i = 0; i < win; i++) mean += x[start + i];
+            mean /= win;
+            double eSum = 0;
+            for (int i = 0; i < win; i++) { double v = x[start + i] - mean; eSum += v * v; }
+            if (Math.Sqrt(eSum / win) < gate) return;
+
+            Span<float> cmnd = stackalloc float[maxLag + 1];
+            cmnd[0] = 1f;
+            float running = 0f;
+            for (int tau = 1; tau <= maxLag; tau++)
+            {
+                float acc = 0f;
+                for (int j = 0; j < wsub; j++)
+                {
+                    float diff = x[start + j] - x[start + j + tau];
+                    acc += diff * diff;
+                }
+                running += acc;
+                cmnd[tau] = running > 1e-9f ? acc * tau / running : 1f;
+            }
+
+            int best = -1;
+            for (int tau = minLag; tau < maxLag; tau++)
+            {
+                if (cmnd[tau] < 0.14f)
+                {
+                    best = tau;
+                    while (best + 1 < maxLag && cmnd[best + 1] < cmnd[best]) best++;
+                    break;
+                }
+            }
+            if (best > 1 && best < maxLag)
+            {
+                float a = cmnd[best - 1], b = cmnd[best], c = cmnd[best + 1];
+                float denom = a - 2f * b + c;
+                float shift = MathF.Abs(denom) > 1e-9f ? Math.Clamp(0.5f * (a - c) / denom, -0.5f, 0.5f) : 0f;
+                f0s[f] = sr / (best + shift);
+            }
+        });
+
+        // Sustained sung/spoken note filter: >= 5 consecutive frames (~125ms) within +-5.5% (<1 semitone)
+        var sustained = new List<float>(nFrames / 3);
+        float[] buf = new float[5];
+        for (int i = 2; i < nFrames - 2; i++)
+        {
+            bool allV = true;
+            for (int k = 0; k < 5; k++)
+            {
+                buf[k] = f0s[i - 2 + k];
+                if (buf[k] < 65f) { allV = false; break; }
+            }
+            if (!allV) continue;
+            Array.Sort(buf);
+            float med = buf[2];
+            if (MathF.Abs(buf[0] - med) / med < 0.055f && MathF.Abs(buf[4] - med) / med < 0.055f)
+                sustained.Add(med);
+        }
+
+        if (sustained.Count < 4) return null;
+        sustained.Sort();
+
+        static float Pct(List<float> s, double p) =>
+            s[Math.Clamp((int)Math.Floor((s.Count - 1) * p), 0, s.Count - 1)];
+
+        float lo = sustained[0];
+        float hi = sustained[^1];
+        float p05 = Pct(sustained, 0.05);
+        float p50 = Pct(sustained, 0.50);
+        float p95 = Pct(sustained, 0.95);
+        float span = lo > 20f && hi > lo ? MathF.Round((float)Math.Log2(hi / lo), 2) : 0f;
+
+        return new VocalRangeProfile(
+            LowestHz: MathF.Round(lo, 1),
+            HighestHz: MathF.Round(hi, 1),
+            LowestNote: HzToMusicalNote(lo),
+            HighestNote: HzToMusicalNote(hi),
+            TessituraLowHz: MathF.Round(p05, 1),
+            TessituraHighHz: MathF.Round(p95, 1),
+            TessituraLowNote: HzToMusicalNote(p05),
+            TessituraHighNote: HzToMusicalNote(p95),
+            MedianHz: MathF.Round(p50, 1),
+            MedianNote: HzToMusicalNote(p50),
+            SpanOctaves: span,
+            SustainedFrames: sustained.Count,
+            VoiceClassification: ClassifyVoiceType(lo, p50, hi));
     }
 
     public static (float[] Min, float[] Max) ComputeWaveformPeaks(ReadOnlySpan<float> mono, int buckets = 200)

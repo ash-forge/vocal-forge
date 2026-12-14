@@ -41,6 +41,8 @@ public static class TestRunner
             RunTest("EmbeddedApiServerAsyncJobsAndApiKeyAuth", () => TestApiServerJobsAndAuthAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("EmbeddedApiServerV3ConvertMicSaveVoicesAndHavenProbe", () => TestApiServerV3RoutesAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("CustomVoicePresetsApiAndBlendSynthesis", () => TestCustomVoicePresetsAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("MusicalVocalRangeProfilerSweepDetection", TestVocalRangeProfiler);
+            RunTest("AcousticReferenceVoiceMatcherAndApi", () => TestReferenceVoiceMatcherAsync(tempRoot).GetAwaiter().GetResult());
         }
         finally
         {
@@ -680,6 +682,53 @@ public static class TestRunner
         {
             NeuralKokoroEngine.DeleteCustomVoicePreset(presetName);
         }
+    }
+
+    private static void TestVocalRangeProfiler()
+    {
+        // Concatenate 3 sustained harmonic tones spanning 2 full octaves: A2 (110Hz), A3 (220Hz), A4 (440Hz)
+        int sr = 24000;
+        float[] a2 = SynthesizeHarmonicTone(sr, 0.7, 110f, 0.45f);
+        float[] a3 = SynthesizeHarmonicTone(sr, 0.7, 220f, 0.45f);
+        float[] a4 = SynthesizeHarmonicTone(sr, 0.7, 440f, 0.45f);
+        float[] combined = new float[a2.Length + a3.Length + a4.Length];
+        Array.Copy(a2, 0, combined, 0, a2.Length);
+        Array.Copy(a3, 0, combined, a2.Length, a3.Length);
+        Array.Copy(a4, 0, combined, a2.Length + a3.Length, a4.Length);
+
+        var range = VocalDspProfiler.AnalyzeVocalRange(new WavAudioData(sr, 1, 16, 1, combined));
+        Assert(range != null && range.SustainedFrames >= 30, "VocalRangeProfiler failed to detect sustained notes");
+        Assert(range!.LowestNote == "A2" && range.HighestNote == "A4", $"Expected A2->A4, got {range.LowestNote}->{range.HighestNote}");
+        Assert(range.SpanOctaves is >= 1.95f and <= 2.05f, $"Expected ~2.00 octave span, got {range.SpanOctaves:F2}");
+        Assert(range.VoiceClassification == "Baritenor", $"Expected Baritenor classification, got {range.VoiceClassification}");
+    }
+
+    private static async Task TestReferenceVoiceMatcherAsync(string tempRoot)
+    {
+        if (!NeuralKokoroEngine.IsInstalled) return;
+        string refWavPath = Path.Combine(tempRoot, "baritenor_ref.wav");
+        var (refAudio, _, _, _) = NeuralKokoroEngine.Synthesize(
+            "Testing acoustic voice matching with warm studio resonance.",
+            new VocalSynthOptions { SpeakerId = "am_michael", Speed = 1.0f });
+        NativeWavCodec.WriteWavPcm16(refWavPath, refAudio, 24000);
+
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        using var resp = await http.PostAsync("/api/voices/match-reference", new StringContent(
+            JsonSerializer.Serialize(new { path = refWavPath, gender = "auto" }), Encoding.UTF8, "application/json"));
+        resp.EnsureSuccessStatusCode();
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        var match = doc.RootElement.GetProperty("match");
+        string recipe = match.GetProperty("RecommendedRecipe").GetString() ?? "";
+        var top = match.GetProperty("TopMatches");
+        Assert(!string.IsNullOrWhiteSpace(recipe) && top.GetArrayLength() >= 3, "Voice match API missing recipe or top matches");
+        // Reference synthesized from am_michael should rank am_michael in top 2!
+        bool hasMichael = false;
+        for (int i = 0; i < Math.Min(2, top.GetArrayLength()); i++)
+            if (top[i].GetProperty("Voice").GetString() == "am_michael") hasMichael = true;
+        Assert(hasMichael, $"Expected am_michael in top 2 matches for self-reference, got recipe={recipe}");
     }
 
     private static async Task<string> WaitForJobAsync(HttpClient http, string jobId)

@@ -48,6 +48,21 @@ public sealed record VocalAudioProfile(
     bool PassesHygiene,
     IReadOnlyList<string> Warnings);
 
+public sealed record VocalRangeProfile(
+    float LowestHz,
+    float HighestHz,
+    string LowestNote,
+    string HighestNote,
+    float TessituraLowHz,
+    float TessituraHighHz,
+    string TessituraLowNote,
+    string TessituraHighNote,
+    float MedianHz,
+    string MedianNote,
+    float SpanOctaves,
+    int SustainedFrames,
+    string VoiceClassification);
+
 public sealed record VocalAuditVisualization(
     VocalAudioProfile Profile,
     float[] WaveformMin,
@@ -56,7 +71,8 @@ public sealed record VocalAuditVisualization(
     float[] EnergyContourDb,
     int MelHeatmapRows,
     int MelHeatmapCols,
-    byte[] MelHeatmapBytes);
+    byte[] MelHeatmapBytes,
+    VocalRangeProfile? VocalRange = null);
 
 public sealed record SpeechSegment(
     int Index,
@@ -248,6 +264,22 @@ public sealed record CustomVoicePreset(
     float FormantSemitones = 0.0f,
     string Notes = "",
     DateTime? UpdatedUtc = null);
+
+public sealed record VoiceMatchCandidate(
+    string Voice,
+    float Similarity,
+    float MedianF0Hz,
+    float CentroidHz);
+
+public sealed record VoiceMatchResult(
+    string ReferenceName,
+    float ReferenceF0Hz,
+    float ReferenceCentroidHz,
+    VocalRangeProfile? VocalRange,
+    string RecommendedRecipe,
+    float RecommendedPitchSemitones,
+    float RecommendedFormantSemitones,
+    IReadOnlyList<VoiceMatchCandidate> TopMatches);
 
 public sealed record VocalCheckpointInfo(
     string FilePath,

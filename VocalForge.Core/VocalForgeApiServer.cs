@@ -176,7 +176,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         await using (NetworkStream stream = client.GetStream())
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            reqCts.CancelAfter(TimeSpan.FromSeconds(25));
+            reqCts.CancelAfter(TimeSpan.FromSeconds(120));
 
             try
             {
@@ -483,6 +483,50 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             return JsonOk(new { ok = true, deleted, name = rawName, presets = NeuralKokoroEngine.ListCustomVoicePresets() });
         }
 
+        if (method == "POST" && path == "/api/voices/match-reference")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string refPath = GetStr(doc.RootElement, "path") ?? "";
+            string gender = GetStr(doc.RootElement, "gender") ?? "auto";
+            string? saveAs = GetStr(doc.RootElement, "save_as");
+            if (string.IsNullOrWhiteSpace(refPath) || !File.Exists(refPath) || !NativeWavCodec.IsSupportedAudioExtension(refPath))
+                return JsonError("400 Bad Request", "Valid existing audio file path (.wav, .m4a, .mp3, .flac, .ogg) required.");
+
+            WavAudioData wav = NativeWavCodec.ReadAudioFile(refPath);
+            VoiceMatchResult match = NeuralKokoroEngine.MatchReferenceVoice(wav, Path.GetFileName(refPath), gender);
+            CustomVoicePreset? saved = null;
+            if (!string.IsNullOrWhiteSpace(saveAs))
+            {
+                saved = NeuralKokoroEngine.SaveCustomVoicePreset(new CustomVoicePreset(
+                    saveAs, match.RecommendedRecipe, 1.0f, match.RecommendedPitchSemitones, match.RecommendedFormantSemitones,
+                    $"Matched from {match.ReferenceName} ({match.VocalRange?.LowestNote ?? "?"}-{match.VocalRange?.HighestNote ?? "?"})"));
+            }
+            return JsonOk(new { ok = true, match, saved_preset = saved, presets = NeuralKokoroEngine.ListCustomVoicePresets() });
+        }
+
+        if (method == "POST" && path == "/api/voices/match-reference/upload")
+        {
+            if (bodyBytes.Length < 44)
+                return JsonError("400 Bad Request", "Upload raw binary audio bytes (.wav, .m4a, .mp3, .flac, .ogg).");
+
+            string filename = headers.TryGetValue("X-File-Name", out string? fn) && !string.IsNullOrWhiteSpace(fn)
+                ? Path.GetFileName(fn)
+                : "reference.wav";
+            string gender = headers.TryGetValue("X-Gender", out string? g) && !string.IsNullOrWhiteSpace(g) ? g.Trim() : "auto";
+            string? saveAs = headers.TryGetValue("X-Save-As", out string? sa) && !string.IsNullOrWhiteSpace(sa) ? Uri.UnescapeDataString(sa).Trim() : null;
+
+            WavAudioData wav = NativeWavCodec.DecodeAudioBytes(bodyBytes, filename);
+            VoiceMatchResult match = NeuralKokoroEngine.MatchReferenceVoice(wav, filename, gender);
+            CustomVoicePreset? saved = null;
+            if (!string.IsNullOrWhiteSpace(saveAs))
+            {
+                saved = NeuralKokoroEngine.SaveCustomVoicePreset(new CustomVoicePreset(
+                    saveAs, match.RecommendedRecipe, 1.0f, match.RecommendedPitchSemitones, match.RecommendedFormantSemitones,
+                    $"Matched from {match.ReferenceName} ({match.VocalRange?.LowestNote ?? "?"}-{match.VocalRange?.HighestNote ?? "?"})"));
+            }
+            return JsonOk(new { ok = true, match, saved_preset = saved, presets = NeuralKokoroEngine.ListCustomVoicePresets() });
+        }
+
         if (method == "GET" && path == "/api/neural/status")
         {
             return JsonOk(NeuralKokoroEngine.GetStatus());
@@ -571,17 +615,21 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             float minSnr = GetFloat(doc.RootElement, "min_snr", 15.0f);
             bool visualize = GetBool(doc.RootElement, "visualize", false);
 
-            if (string.IsNullOrWhiteSpace(targetPath) || !targetPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) || !File.Exists(targetPath))
-                return JsonError("400 Bad Request", "Valid existing .wav file path required.");
+            if (string.IsNullOrWhiteSpace(targetPath) || !NativeWavCodec.IsSupportedAudioExtension(targetPath) || !File.Exists(targetPath))
+                return JsonError("400 Bad Request", "Valid existing audio file path (.wav, .m4a, .mp3, .flac, .ogg) required.");
 
-            WavAudioData wav = NativeWavCodec.ReadWav(targetPath);
+            WavAudioData wav = NativeWavCodec.ReadAudioFile(targetPath);
             if (visualize)
             {
                 VocalAuditVisualization viz = VocalDspProfiler.AnalyzeWithVisualization(wav, targetPath, minSnr);
-                string audioToken = StoreAudioBytes(File.ReadAllBytes(targetPath));
+                byte[] playableWav = targetPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)
+                    ? File.ReadAllBytes(targetPath)
+                    : NativeWavCodec.EncodeWavPcm16(wav.MonoSamples, wav.SampleRate);
+                string audioToken = StoreAudioBytes(playableWav);
                 return JsonOk(new
                 {
                     profile = viz.Profile,
+                    vocal_range = viz.VocalRange,
                     waveform_min = viz.WaveformMin,
                     waveform_max = viz.WaveformMax,
                     f0_contour_hz = viz.F0ContourHz,
@@ -600,18 +648,22 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         if (method == "POST" && path == "/api/audit/upload")
         {
             if (bodyBytes.Length < 44)
-                return JsonError("400 Bad Request", "Upload raw binary .wav bytes (minimum 44 bytes).");
+                return JsonError("400 Bad Request", "Upload raw binary audio bytes (.wav, .m4a, .mp3, .flac, .ogg).");
 
             string filename = headers.TryGetValue("X-File-Name", out string? fn) && !string.IsNullOrWhiteSpace(fn)
                 ? Path.GetFileName(fn)
                 : "uploaded.wav";
 
-            WavAudioData wav = NativeWavCodec.DecodeWav(bodyBytes);
+            WavAudioData wav = NativeWavCodec.DecodeAudioBytes(bodyBytes, filename);
             VocalAuditVisualization viz = VocalDspProfiler.AnalyzeWithVisualization(wav, filename);
-            string audioToken = StoreAudioBytes(bodyBytes);
+            byte[] playableWav = filename.EndsWith(".wav", StringComparison.OrdinalIgnoreCase)
+                ? bodyBytes
+                : NativeWavCodec.EncodeWavPcm16(wav.MonoSamples, wav.SampleRate);
+            string audioToken = StoreAudioBytes(playableWav);
             return JsonOk(new
             {
                 profile = viz.Profile,
+                vocal_range = viz.VocalRange,
                 waveform_min = viz.WaveformMin,
                 waveform_max = viz.WaveformMax,
                 f0_contour_hz = viz.F0ContourHz,
@@ -765,8 +817,8 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
                 return JsonError("400 Bad Request", "Valid existing source_path (.wav) required.");
 
             string? refPath = GetStr(doc.RootElement, "reference_path");
-            WavAudioData srcWav = NativeWavCodec.ReadWav(srcPath);
-            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
+            WavAudioData srcWav = NativeWavCodec.ReadAudioFile(srcPath);
+            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadAudioFile(refPath) : null;
 
             var opts = new VoiceConversionOptions
             {
@@ -789,13 +841,14 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (bodyBytes.Length < 44)
                 return JsonError("400 Bad Request", "Upload raw binary .wav bytes (minimum 44 bytes).");
 
-            WavAudioData srcWav = NativeWavCodec.DecodeWav(bodyBytes);
+            string filename = headers.TryGetValue("X-File-Name", out var fn) && !string.IsNullOrWhiteSpace(fn) ? Path.GetFileName(fn) : "source.wav";
+            WavAudioData srcWav = NativeWavCodec.DecodeAudioBytes(bodyBytes, filename);
             float pitch = headers.TryGetValue("X-Pitch", out var ph) && float.TryParse(ph, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float pv) ? Math.Clamp(pv, -12f, 12f) : 0f;
             float formant = headers.TryGetValue("X-Formant", out var fh) && float.TryParse(fh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fv) ? Math.Clamp(fv, -6f, 6f) : 0f;
             float vib = headers.TryGetValue("X-Vibrato", out var vh) && float.TryParse(vh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float vv) ? Math.Clamp(vv, 0f, 1.5f) : 0f;
             float blend = headers.TryGetValue("X-Timbre-Blend", out var bh) && float.TryParse(bh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bv) ? Math.Clamp(bv, 0f, 1f) : 0.55f;
             string? refPath = headers.TryGetValue("X-Ref-Path", out var rh) && !string.IsNullOrWhiteSpace(rh) ? Uri.UnescapeDataString(rh).Trim() : null;
-            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
+            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadAudioFile(refPath) : null;
 
             var opts = new VoiceConversionOptions
             {
@@ -1197,7 +1250,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             $"Content-Length: {bodyBytes.Length}\r\n" +
             $"Access-Control-Allow-Origin: *\r\n" +
             $"Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n" +
-            $"Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-File-Name, X-Speaker, X-Transcript, X-Dataset-Dir, X-Pitch, X-Formant, X-Vibrato, X-Timbre-Blend, X-Ref-Path\r\n" +
+            $"Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-File-Name, X-Gender, X-Save-As, X-Speaker, X-Transcript, X-Dataset-Dir, X-Pitch, X-Formant, X-Vibrato, X-Timbre-Blend, X-Ref-Path\r\n" +
             $"X-Content-Type-Options: nosniff\r\n" +
             $"X-Frame-Options: DENY\r\n" +
             $"Cache-Control: no-store\r\n" +

@@ -166,7 +166,10 @@ public sealed partial class CleanRoomG2p
         ["api"] = ["EY", "P", "IY", "AY"], ["dsp"] = ["D", "IY", "EH", "S", "P", "IY"],
         ["vad"] = ["V", "IY", "EY", "D", "IY"], ["llm"] = ["EH", "L", "EH", "L", "EH", "M"],
         ["rag"] = ["R", "AE", "G"], ["mcp"] = ["EH", "M", "S", "IY", "P", "IY"], ["cli"] = ["S", "IY", "EH", "L", "AY"],
-        ["wav"] = ["W", "EY", "V"], ["hz"] = ["HH", "ER", "T", "S"], ["khz"] = ["K", "IH", "L", "AH", "HH", "ER", "T", "S"]
+        ["wav"] = ["W", "EY", "V"], ["hz"] = ["HH", "ER", "T", "S"], ["khz"] = ["K", "IH", "L", "AH", "HH", "ER", "T", "S"],
+        ["phantom"] = ["F", "AE", "N", "T", "AH", "M"], ["opera"] = ["AA", "P", "ER", "AH"],
+        ["straight"] = ["S", "T", "R", "EY", "T"], ["blend"] = ["B", "L", "EH", "N", "D"],
+        ["recording"] = ["R", "IH", "K", "AO", "R", "D", "IH", "NG"], ["recordings"] = ["R", "IH", "K", "AO", "R", "D", "IH", "NG", "Z"]
     };
 
     [GeneratedRegex(@"(\d+(?:\.\d+)?)\s*(kHz|Hz|%)", RegexOptions.IgnoreCase)]
@@ -432,43 +435,84 @@ public sealed partial class CleanRoomG2p
             dst.Add("NG");
             return;
         }
-        if (lower.EndsWith("ed", StringComparison.Ordinal) && lower.Length > 3 &&
-            Lexicon.TryGetValue(lower[..^2], out string[]? edStem))
+        if (lower.EndsWith("ed", StringComparison.Ordinal) && lower.Length > 3)
         {
-            dst.AddRange(edStem);
-            dst.Add("D");
-            return;
+            string stem = lower[..^2];
+            if (Lexicon.TryGetValue(stem, out string[]? edStem))
+            {
+                dst.AddRange(edStem);
+                AppendPastTenseSuffix(dst);
+                return;
+            }
+            // Also check stem + 'e' (e.g. saved -> save, tuned -> tune)
+            if (Lexicon.TryGetValue(stem + "e", out string[]? edStemE))
+            {
+                dst.AddRange(edStemE);
+                AppendPastTenseSuffix(dst);
+                return;
+            }
         }
 
         string w = lower.Replace("'", "");
+        bool stripTrailingEd = w.Length > 4 && w.EndsWith("ed", StringComparison.Ordinal) && !w.EndsWith("eed", StringComparison.Ordinal);
+        string core = stripTrailingEd ? w[..^2] : w;
         int idx = 0;
-        while (idx < w.Length)
+        while (idx < core.Length)
         {
-            if (idx + 4 <= w.Length && w.AsSpan(idx, 4) is "tion" or "sion")
+            if (idx + 4 <= core.Length && core.AsSpan(idx, 4) is "tion" or "sion")
             {
-                dst.Add(w[idx] == 't' ? "SH" : "ZH");
+                dst.Add(core[idx] == 't' ? "SH" : "ZH");
                 dst.Add("AH");
                 dst.Add("N");
                 idx += 4;
                 continue;
             }
 
-            if (idx + 3 <= w.Length && w.AsSpan(idx, 3) is "igh")
+            if (idx + 4 <= core.Length && core.AsSpan(idx, 4) is "aigh" or "eigh")
+            {
+                dst.Add("EY");
+                idx += 4;
+                continue;
+            }
+
+            if (idx + 4 <= core.Length && core.AsSpan(idx, 4) is "ough")
+            {
+                dst.Add("AO");
+                idx += 4;
+                continue;
+            }
+
+            if (idx + 3 <= core.Length && core.AsSpan(idx, 3) is "igh")
             {
                 dst.Add("AY");
                 idx += 3;
                 continue;
             }
 
-            if (idx + 2 <= w.Length)
+            if (idx + 3 <= core.Length && core.AsSpan(idx, 3) is "tch")
             {
-                string di = w.Substring(idx, 2);
+                dst.Add("CH");
+                idx += 3;
+                continue;
+            }
+
+            if (idx + 3 <= core.Length && core.AsSpan(idx, 3) is "dge")
+            {
+                dst.Add("JH");
+                idx += 3;
+                continue;
+            }
+
+            if (idx + 2 <= core.Length)
+            {
+                string di = core.Substring(idx, 2);
                 string[]? mapped = di switch
                 {
                     "sh" => ["SH"],
                     "ch" => ["CH"],
                     "th" => ["TH"],
                     "ph" => ["F"],
+                    "gh" => idx == 0 ? ["G"] : Array.Empty<string>(),
                     "ng" => ["NG"],
                     "qu" => ["K", "W"],
                     "kn" when idx == 0 => ["N"],
@@ -498,26 +542,26 @@ public sealed partial class CleanRoomG2p
             }
 
             // Silent trailing 'e' on multi-letter words
-            if (idx == w.Length - 1 && w[idx] == 'e' && w.Length > 2)
+            if (idx == core.Length - 1 && core[idx] == 'e' && core.Length > 2)
             {
                 idx++;
                 continue;
             }
 
             // Magic silent-'e' CVCe long-vowel lengthening (e.g. like, code, name, home, tune, file, save)
-            bool magicE = idx + 2 == w.Length - 1
-                && w[^1] == 'e'
-                && w[idx + 1] is not ('a' or 'e' or 'i' or 'o' or 'u' or 'w' or 'y' or 'r');
+            bool magicE = idx + 2 == core.Length - 1
+                && core[^1] == 'e'
+                && core[idx + 1] is not ('a' or 'e' or 'i' or 'o' or 'u' or 'w' or 'y' or 'r');
 
-            string? single = w[idx] switch
+            string? single = core[idx] switch
             {
                 'a' => magicE ? "EY" : "AE",
                 'b' => "B",
-                'c' => (idx + 1 < w.Length && w[idx + 1] is 'e' or 'i' or 'y') ? "S" : "K",
+                'c' => (idx + 1 < core.Length && core[idx + 1] is 'e' or 'i' or 'y') ? "S" : "K",
                 'd' => "D",
                 'e' => magicE ? "IY" : "EH",
                 'f' => "F",
-                'g' => (idx + 1 < w.Length && w[idx + 1] is 'e' or 'i' or 'y') ? "JH" : "G",
+                'g' => (idx + 1 < core.Length && core[idx + 1] is 'e' or 'i' or 'y') ? "JH" : "G",
                 'h' => "HH",
                 'i' => magicE ? "AY" : "IH",
                 'j' => "JH",
@@ -540,7 +584,7 @@ public sealed partial class CleanRoomG2p
                 _ => "<unk>"
             };
 
-            if (w[idx] == 'x')
+            if (core[idx] == 'x')
             {
                 dst.Add("K");
                 dst.Add("S");
@@ -550,6 +594,27 @@ public sealed partial class CleanRoomG2p
                 dst.Add(single);
             }
             idx++;
+        }
+
+        if (stripTrailingEd)
+            AppendPastTenseSuffix(dst);
+    }
+
+    private static void AppendPastTenseSuffix(List<string> dst)
+    {
+        string last = dst.Count > 0 ? dst[^1] : "";
+        if (last is "T" or "D")
+        {
+            dst.Add("IH");
+            dst.Add("D");
+        }
+        else if (last is "P" or "K" or "F" or "S" or "SH" or "CH" or "TH")
+        {
+            dst.Add("T");
+        }
+        else
+        {
+            dst.Add("D");
         }
     }
 

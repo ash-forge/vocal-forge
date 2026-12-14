@@ -1040,6 +1040,7 @@
                                 <WrapPanel Margin="0,0,0,10">
                                     <Button Style="{StaticResource PrimaryButton}" Content="▶ Audition Blend" Margin="0,0,8,6" Click="OnBlendAuditionClick" />
                                     <Button Content="↙ Use in Synth" Margin="0,0,8,6" Click="OnBlendUseClick" />
+                                    <Button Content="🎯 Match Reference Audio..." Margin="0,0,8,6" Click="OnBlendMatchReferenceClick" />
                                     <Button Content="💾 Save Companion Preset" Background="#0F4C3A" BorderBrush="#10B981" Foreground="#FFFFFF" Margin="0,0,8,6" Click="OnBlendSavePresetClick" />
                                 </WrapPanel>
 

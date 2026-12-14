@@ -49,7 +49,7 @@ public static class NeuralKokoroEngine
     private static readonly CustomVoicePreset[] SeededCompanionPresets =
     [
         new("ash", "0.65*af_heart+0.35*af_bella", 1.0f, 0f, 0f, "Warm expressive Haven companion"),
-        new("daniel", "am_michael", 1.0f, 0f, 0f, "Clear natural male studio voice"),
+        new("daniel", "0.50*am_fenrir+0.35*am_eric+0.15*am_michael", 1.0f, 0f, 0f, "Warm American baritenor (matched from A2-A4 vocals)"),
         new("ava", "0.55*af_nova+0.45*af_sky", 1.02f, 0f, 0f, "Bright crisp assistant companion"),
         new("haven", "0.50*af_bella+0.50*af_aoede", 0.98f, 0f, 0f, "Calm velvety narrator voice")
     ];
@@ -59,7 +59,7 @@ public static class NeuralKokoroEngine
     {
         ["default"] = "af_heart",
         ["ash"] = "0.65*af_heart+0.35*af_bella",
-        ["daniel"] = "am_michael",
+        ["daniel"] = "0.50*am_fenrir+0.35*am_eric+0.15*am_michael",
         ["ava"] = "0.55*af_nova+0.45*af_sky",
         ["haven"] = "0.50*af_bella+0.50*af_aoede",
         ["alloy"] = "af_alloy",
@@ -144,6 +144,270 @@ public static class NeuralKokoroEngine
     public static string GetVoicesPath() => Path.Combine(GetNeuralDirectory(), "voices-v1.0.bin");
 
     public static string GetCustomPresetsPath() => Path.Combine(GetNeuralDirectory(), "custom_voices.json");
+
+    public static string GetVoiceFingerprintsPath() => Path.Combine(GetNeuralDirectory(), "voice_fingerprints.json");
+
+    private sealed record VoiceAcousticFingerprint(
+        string Voice,
+        float MedianF0Hz,
+        float CentroidHz,
+        float[] NormMel80);
+
+    private static readonly object FingerprintSync = new();
+    private static List<VoiceAcousticFingerprint>? _fingerprints;
+
+    /// <summary>
+    /// Acoustically matches any reference audio clip (.wav, .m4a, .mp3, etc.) against Kokoro-82M's
+    /// English studio voices using formant-preserving 80-bin normalized log-mel envelope cosine similarity,
+    /// spectral centroid, and pitch-register alignment (singing-aware so high belts don't confuse register).
+    /// Returns ranked matches + a recommended convex multi-voice blend recipe.
+    /// </summary>
+    public static VoiceMatchResult MatchReferenceVoice(
+        WavAudioData referenceAudio,
+        string? referenceName = null,
+        string genderFilter = "auto")
+    {
+        EnsureLoaded();
+        var fingerprints = EnsureVoiceFingerprintsLoaded();
+
+        float[] mono24 = referenceAudio.SampleRate == 24000
+            ? referenceAudio.MonoSamples
+            : NativeWavCodec.ResampleSinc(referenceAudio.MonoSamples, referenceAudio.SampleRate, 24000);
+
+        VocalRangeProfile? range = VocalDspProfiler.AnalyzeVocalRange(new WavAudioData(24000, 1, 16, 1, mono24));
+        float[] activeSlice = ExtractActiveVocalWindow(mono24, 24000, maxSeconds: 22.0);
+        var (refF0Raw, refCentroid, refNormMel) = ExtractAcousticFingerprint(activeSlice, 24000);
+
+        // If the reference is singing across a wide span (>0.85 octaves), anchor speaking-register pitch near
+        // the lower tessitura (P5 * 1.12) rather than high belt peaks so baritenors match male voices cleanly.
+        float refRegisterF0 = refF0Raw;
+        if (range != null && range.SustainedFrames >= 12)
+        {
+            refRegisterF0 = range.SpanOctaves > 0.85f
+                ? MathF.Min(range.MedianHz, range.TessituraLowHz * 1.15f)
+                : range.MedianHz;
+        }
+        if (refRegisterF0 <= 50f) refRegisterF0 = 150f;
+
+        string gf = (genderFilter ?? "auto").Trim().ToLowerInvariant();
+        var pool = fingerprints.Where(fp =>
+        {
+            // Exclude novelty character voices (e.g. am_santa) from acoustic speaker matching
+            if (fp.Voice.Equals("am_santa", StringComparison.OrdinalIgnoreCase)) return false;
+            if (gf == "male_us") return fp.Voice.StartsWith("am_", StringComparison.OrdinalIgnoreCase);
+            if (gf == "female_us") return fp.Voice.StartsWith("af_", StringComparison.OrdinalIgnoreCase);
+            if (gf == "male") return fp.Voice.StartsWith("am_", StringComparison.OrdinalIgnoreCase) || fp.Voice.StartsWith("bm_", StringComparison.OrdinalIgnoreCase);
+            if (gf == "female") return fp.Voice.StartsWith("af_", StringComparison.OrdinalIgnoreCase) || fp.Voice.StartsWith("bf_", StringComparison.OrdinalIgnoreCase);
+            return true;
+        }).ToList();
+        if (pool.Count == 0) pool = fingerprints;
+
+        var scored = new List<(VoiceAcousticFingerprint Fp, float Score)>(pool.Count);
+        foreach (var fp in pool)
+        {
+            float melCos = CosineSim(refNormMel, fp.NormMel80); // [-1..1], typically [0.4..0.99]
+            float melScore = Math.Clamp((melCos + 1f) * 0.5f, 0f, 1f);
+
+            float semiDiff = fp.MedianF0Hz > 40f
+                ? MathF.Abs(12f * MathF.Log2(fp.MedianF0Hz / refRegisterF0))
+                : 12f;
+            float pitchScore = MathF.Exp(-(semiDiff * semiDiff) / (2f * 5.5f * 5.5f));
+
+            float centRatio = fp.CentroidHz > 100f && refCentroid > 100f
+                ? MathF.Abs(MathF.Log2(fp.CentroidHz / refCentroid))
+                : 0.5f;
+            float centScore = MathF.Exp(-(centRatio * centRatio) / (2f * 0.45f * 0.45f));
+
+            float total = 0.52f * melScore + 0.34f * pitchScore + 0.14f * centScore;
+            scored.Add((fp, total));
+        }
+
+        scored.Sort((a, b) => b.Score.CompareTo(a.Score));
+        var top = scored.Take(6).ToList();
+
+        // Build clean 3-voice convex blend from top 3 matches using sharpened temperature weights
+        var blendSet = top.Take(3).ToList();
+        float maxS = blendSet[0].Score;
+        float[] rawW = blendSet.Select(x => MathF.Exp((x.Score - maxS) * 14f)).ToArray();
+        float sumW = MathF.Max(1e-5f, rawW.Sum());
+        // Quantize weights cleanly to 0.05 increments summing to 1.00
+        int[] pcts = rawW.Select(w => Math.Max(5, (int)Math.Round(w / sumW * 20.0) * 5)).ToArray();
+        int diff = 100 - pcts.Sum();
+        pcts[0] = Math.Clamp(pcts[0] + diff, 5, 100);
+
+        string recipe = string.Join("+", blendSet.Select((x, idx) =>
+            $"{(pcts[idx] / 100.0).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)}*{x.Fp.Voice}"));
+
+        // Compute blended baseline F0 & gentle optional pitch suggestion (keep 0 when already close!)
+        float blendF0 = 0f;
+        for (int i = 0; i < blendSet.Count; i++) blendF0 += blendSet[i].Fp.MedianF0Hz * (pcts[i] / 100f);
+        float pitchDelta = blendF0 > 40f ? 12f * MathF.Log2(refRegisterF0 / blendF0) : 0f;
+        float recPitch = MathF.Abs(pitchDelta) <= 2.2f ? 0f : MathF.Round(Math.Clamp(pitchDelta * 0.4f, -3f, 3f));
+
+        return new VoiceMatchResult(
+            ReferenceName: string.IsNullOrWhiteSpace(referenceName) ? "reference" : Path.GetFileName(referenceName),
+            ReferenceF0Hz: MathF.Round(refRegisterF0, 1),
+            ReferenceCentroidHz: MathF.Round(refCentroid, 0),
+            VocalRange: range,
+            RecommendedRecipe: recipe,
+            RecommendedPitchSemitones: recPitch,
+            RecommendedFormantSemitones: 0f,
+            TopMatches: top.Select(x => new VoiceMatchCandidate(
+                x.Fp.Voice,
+                MathF.Round(x.Score * 100f, 1),
+                MathF.Round(x.Fp.MedianF0Hz, 1),
+                MathF.Round(x.Fp.CentroidHz, 0))).ToArray());
+    }
+
+    private static List<VoiceAcousticFingerprint> EnsureVoiceFingerprintsLoaded()
+    {
+        lock (FingerprintSync)
+        {
+            if (_fingerprints is { Count: > 0 }) return _fingerprints;
+
+            string path = GetVoiceFingerprintsPath();
+            if (File.Exists(path))
+            {
+                try
+                {
+                    var loaded = JsonSerializer.Deserialize<List<VoiceAcousticFingerprint>>(File.ReadAllText(path, Encoding.UTF8), PresetJsonOpts);
+                    if (loaded is { Count: >= 10 })
+                    {
+                        _fingerprints = loaded;
+                        return loaded;
+                    }
+                }
+                catch { }
+            }
+
+            // One-time calibration over English Kokoro studio voices (~28 voices, ~12s once, cached permanently on disk)
+            var (_, tokens) = EncodeTextToKokoroTokens("Warm clear golden voice.");
+            int styleRow = Math.Clamp(tokens.Length - 2, 0, 509);
+            var englishVoices = _voices!.Keys
+                .Where(v => v.StartsWith("af_", StringComparison.OrdinalIgnoreCase) ||
+                            v.StartsWith("am_", StringComparison.OrdinalIgnoreCase) ||
+                            v.StartsWith("bf_", StringComparison.OrdinalIgnoreCase) ||
+                            v.StartsWith("bm_", StringComparison.OrdinalIgnoreCase))
+                .OrderBy(v => v, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+            var list = new List<VoiceAcousticFingerprint>(englishVoices.Count);
+            foreach (string v in englishVoices)
+            {
+                float[][] mat = _voices![v];
+                float[] styleVec = mat[Math.Clamp(styleRow, 0, mat.Length - 1)];
+                float[] audio = _runtime!.RunKokoro(tokens, styleVec, speed: 1.0f);
+                var (f0, cent, normMel) = ExtractAcousticFingerprint(audio, 24000);
+                list.Add(new VoiceAcousticFingerprint(v, f0, cent, normMel));
+            }
+
+            _fingerprints = list;
+            try
+            {
+                string tmp = path + ".tmp";
+                File.WriteAllText(tmp, JsonSerializer.Serialize(list, PresetJsonOpts), Encoding.UTF8);
+                File.Move(tmp, path, overwrite: true);
+            }
+            catch { }
+
+            return list;
+        }
+    }
+
+    private static float[] ExtractActiveVocalWindow(float[] mono24, int sr, double maxSeconds)
+    {
+        int maxSamples = (int)(sr * maxSeconds);
+        if (mono24.Length <= maxSamples) return mono24;
+
+        int frameSize = sr / 20; // 50ms chunks
+        int nChunks = mono24.Length / frameSize;
+        var ranked = new List<(int Idx, float Rms)>(nChunks);
+        for (int i = 0; i < nChunks; i++)
+            ranked.Add((i, ScalarMath.Rms(mono24.AsSpan(i * frameSize, frameSize))));
+
+        // Take the top-energy active chunks (preserving chronological order) up to maxSeconds
+        int keepChunks = Math.Min(nChunks, maxSamples / frameSize);
+        var chosen = ranked.OrderByDescending(c => c.Rms).Take(keepChunks).Select(c => c.Idx).OrderBy(i => i).ToArray();
+        float[] outBuf = new float[chosen.Length * frameSize];
+        for (int i = 0; i < chosen.Length; i++)
+            Array.Copy(mono24, chosen[i] * frameSize, outBuf, i * frameSize, frameSize);
+        return outBuf;
+    }
+
+    private static (float MedianF0Hz, float CentroidHz, float[] NormMel80) ExtractAcousticFingerprint(float[] mono24, int sr)
+    {
+        float[] normAudio = NativeWavCodec.NormalizeAudio(mono24, targetRmsDbfs: -20f);
+        float[][] mel = VocalDspProfiler.ComputeLogMelSpectrogram(normAudio, sr, 1024, 256, 80);
+        // Sub-sample pitch stride (hop 512 = 21ms) for 2x faster single-pass acoustic fingerprinting
+        var (f0, voiced, energy) = VocalDspProfiler.ExtractFramePitchAndEnergy(normAudio, sr, 512);
+
+        var voicedF0 = new List<float>(f0.Length / 2);
+        for (int i = 0; i < f0.Length; i++)
+        {
+            if (energy[i] > -42f && voiced[i] > 0.25f && f0[i] > 55f)
+                voicedF0.Add(f0[i]);
+        }
+
+        float[] melSum = new float[80];
+        int activeFrames = 0;
+        for (int i = 0; i < mel.Length; i++)
+        {
+            int pIdx = Math.Clamp(i / 2, 0, Math.Max(0, energy.Length - 1));
+            if (energy.Length > 0 && energy[pIdx] > -42f && voiced[pIdx] > 0.20f)
+            {
+                for (int b = 0; b < 80; b++) melSum[b] += mel[i][b];
+                activeFrames++;
+            }
+        }
+        if (activeFrames == 0)
+        {
+            for (int i = 0; i < mel.Length; i++)
+                for (int b = 0; b < 80; b++) melSum[b] += mel[i][b];
+            activeFrames = Math.Max(1, mel.Length);
+        }
+
+        // Compute spectral centroid directly from linear mel-band energies (zero extra FFT pass)
+        static double MelToHz(double m) => 700.0 * (Math.Pow(10.0, m / 2595.0) - 1.0);
+        double mMin = 2595.0 * Math.Log10(1.0 + 20.0 / 700.0);
+        double mMax = 2595.0 * Math.Log10(1.0 + 8000.0 / 700.0);
+
+        float[] melMean = new float[80];
+        float meanVal = 0f;
+        double centNum = 0, centDen = 0;
+        for (int b = 0; b < 80; b++)
+        {
+            float lm = melSum[b] / activeFrames;
+            melMean[b] = lm;
+            meanVal += lm;
+            double lin = Math.Exp(lm);
+            double binHz = MelToHz(mMin + (mMax - mMin) * (b + 1) / 81.0);
+            centNum += binHz * lin;
+            centDen += lin;
+        }
+        float centroidHz = centDen > 1e-9 ? (float)(centNum / centDen) : 1600f;
+        meanVal /= 80f;
+
+        float normSq = 0f;
+        for (int b = 0; b < 80; b++) { melMean[b] -= meanVal; normSq += melMean[b] * melMean[b]; }
+        float inv = normSq > 1e-8f ? 1f / MathF.Sqrt(normSq) : 1f;
+        for (int b = 0; b < 80; b++) melMean[b] *= inv;
+
+        float medF0 = 150f;
+        if (voicedF0.Count > 0)
+        {
+            voicedF0.Sort();
+            medF0 = voicedF0[voicedF0.Count / 2];
+        }
+        return (medF0, centroidHz, melMean);
+    }
+
+    private static float CosineSim(float[] a, float[] b)
+    {
+        if (a.Length != b.Length || a.Length == 0) return 0f;
+        float dot = 0f;
+        for (int i = 0; i < a.Length; i++) dot += a[i] * b[i];
+        return Math.Clamp(dot, -1f, 1f);
+    }
 
     public static bool IsInstalled =>
         File.Exists(GetRuntimeLibPath()) && File.Exists(GetModelPath()) && File.Exists(GetVoicesPath());
@@ -540,7 +804,7 @@ public static class NeuralKokoroEngine
         if (needsVoiceTransform)
         {
             WavAudioData? refWav = !string.IsNullOrWhiteSpace(opts.ReferenceWavPath) && File.Exists(opts.ReferenceWavPath)
-                ? NativeWavCodec.ReadWav(opts.ReferenceWavPath)
+                ? NativeWavCodec.ReadAudioFile(opts.ReferenceWavPath)
                 : null;
 
             if (!string.IsNullOrWhiteSpace(opts.MelodyScore))
