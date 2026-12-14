@@ -867,7 +867,8 @@
 
                     <!-- PANEL 4: Voice Synth Lab -->
                     <ScrollViewer x:Name="PanelSynth" Visibility="Collapsed" VerticalScrollBarVisibility="Auto">
-                        <Border Style="{StaticResource CardStyle}">
+                        <StackPanel>
+                        <Border Style="{StaticResource CardStyle}" Margin="0,0,0,14">
                             <StackPanel>
                                 <TextBlock Text="Voice Synthesis &amp; Singing Timbre Lab" FontSize="15.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,10" />
 
@@ -980,9 +981,81 @@
                                     <Image x:Name="SynthMelImg" Stretch="Fill" RenderOptions.BitmapScalingMode="NearestNeighbor" />
                                 </Border>
 
-                                <TextBox x:Name="SynthLogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Height="130" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#BAE6FD" Text="Click 'Synthesize &amp; Play WAV' to run the native Rectified Flow ODE + Harmonic-Plus-Noise vocoder." />
+                                <TextBox x:Name="SynthLogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap" Height="110" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#BAE6FD" Text="Click 'Synthesize &amp; Play WAV' to run the Kokoro-82M human neural voice engine or custom Rectified Flow ODE." />
                             </StackPanel>
                         </Border>
+
+                        <Border Style="{StaticResource CardStyle}">
+                            <StackPanel>
+                                <TextBlock Text="🎛️ Visual Voice Blender &amp; Saved Companion Presets" FontSize="14.5" FontWeight="Bold" Foreground="#F8FAFC" Margin="0,0,0,4" />
+                                <TextBlock Text="Blend up to 3 Kokoro voices and save named companion presets (auto-synced to /v1/audio/voices &amp; Haven Server CS)." FontSize="11.5" Foreground="{StaticResource BrushMuted}" Margin="0,0,0,10" />
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock x:Name="BlendWeightALabel" Text="Voice A · 65%" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <ComboBox x:Name="BlendVoiceACombo" SelectionChanged="OnBlendSelectionChanged" Margin="0,0,0,5" />
+                                        <Slider x:Name="BlendWeightASlider" Minimum="0" Maximum="100" Value="65" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="OnBlendSliderChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock x:Name="BlendWeightBLabel" Text="Voice B · 35%" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <ComboBox x:Name="BlendVoiceBCombo" SelectionChanged="OnBlendSelectionChanged" Margin="0,0,0,5" />
+                                        <Slider x:Name="BlendWeightBSlider" Minimum="0" Maximum="100" Value="35" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="OnBlendSliderChanged" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock x:Name="BlendWeightCLabel" Text="Voice C (Opt) · 0%" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <ComboBox x:Name="BlendVoiceCCombo" SelectionChanged="OnBlendSelectionChanged" Margin="0,0,0,5" />
+                                        <Slider x:Name="BlendWeightCSlider" Minimum="0" Maximum="100" Value="0" TickFrequency="5" IsSnapToTickEnabled="True" ValueChanged="OnBlendSliderChanged" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="1.6*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="10" />
+                                        <ColumnDefinition Width="1.2*" />
+                                    </Grid.ColumnDefinitions>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Live Blend Recipe" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <TextBox x:Name="BlendRecipeBox" IsReadOnly="True" FontFamily="Consolas" Text="0.65*af_heart+0.35*af_bella" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Preset Name" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <TextBox x:Name="BlendPresetNameBox" Tag="e.g. ash, lyra" />
+                                    </StackPanel>
+                                    <StackPanel Grid.Column="4">
+                                        <TextBlock Text="Notes (optional)" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <TextBox x:Name="BlendPresetNotesBox" Tag="Warm companion voice" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <WrapPanel Margin="0,0,0,10">
+                                    <Button Style="{StaticResource PrimaryButton}" Content="▶ Audition Blend" Margin="0,0,8,6" Click="OnBlendAuditionClick" />
+                                    <Button Content="↙ Use in Synth" Margin="0,0,8,6" Click="OnBlendUseClick" />
+                                    <Button Content="💾 Save Companion Preset" Background="#0F4C3A" BorderBrush="#10B981" Foreground="#FFFFFF" Margin="0,0,8,6" Click="OnBlendSavePresetClick" />
+                                </WrapPanel>
+
+                                <Grid>
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+                                    <ComboBox x:Name="SavedPresetsCombo" Grid.Column="0" />
+                                    <Button Grid.Column="1" Content="Load Preset" Margin="8,0,0,0" Click="OnBlendLoadPresetClick" />
+                                    <Button Grid.Column="2" Content="Delete" Margin="6,0,0,0" Click="OnBlendDeletePresetClick" />
+                                </Grid>
+                            </StackPanel>
+                        </Border>
+                        </StackPanel>
                     </ScrollViewer>
 
                     <!-- PANEL 5: Haven & OpenAI API -->

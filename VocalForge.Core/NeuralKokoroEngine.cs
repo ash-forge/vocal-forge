@@ -5,6 +5,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Text.Json;
 
 namespace VocalForge.Core;
 
@@ -32,17 +33,35 @@ public static class NeuralKokoroEngine
     public const string OrtLinuxX64Url = "https://github.com/microsoft/onnxruntime/releases/download/v1.20.1/onnxruntime-linux-x64-1.20.1.tgz";
 
     private static readonly object Sync = new();
+    private static readonly object PresetSync = new();
     private static readonly HttpClient DownloadHttp = new() { Timeout = TimeSpan.FromMinutes(10) };
+    private static readonly JsonSerializerOptions PresetJsonOpts = new()
+    {
+        WriteIndented = true,
+        PropertyNameCaseInsensitive = true,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     private static NativeOnnxRuntime? _runtime;
     private static Dictionary<string, float[][]>? _voices; // voiceName -> [rows][256]
+    private static Dictionary<string, CustomVoicePreset>? _customPresets;
+    private static DateTime _customPresetsMtimeUtc = DateTime.MinValue;
 
-    // Friendly Haven/Forge companion voice aliases -> Kokoro voice names / blends
+    private static readonly CustomVoicePreset[] SeededCompanionPresets =
+    [
+        new("ash", "0.65*af_heart+0.35*af_bella", 1.0f, 0f, 0f, "Warm expressive Haven companion"),
+        new("daniel", "am_michael", 1.0f, 0f, 0f, "Clear natural male studio voice"),
+        new("ava", "0.55*af_nova+0.45*af_sky", 1.02f, 0f, 0f, "Bright crisp assistant companion"),
+        new("haven", "0.50*af_bella+0.50*af_aoede", 0.98f, 0f, 0f, "Calm velvety narrator voice")
+    ];
+
+    // Friendly Haven/Forge & OpenAI-compatible voice aliases -> Kokoro voice names / blends
     private static readonly Dictionary<string, string> VoiceAliases = new(StringComparer.OrdinalIgnoreCase)
     {
         ["default"] = "af_heart",
         ["ash"] = "0.65*af_heart+0.35*af_bella",
         ["daniel"] = "am_michael",
-        ["haven"] = "af_nova",
+        ["ava"] = "0.55*af_nova+0.45*af_sky",
+        ["haven"] = "0.50*af_bella+0.50*af_aoede",
         ["alloy"] = "af_alloy",
         ["echo"] = "am_echo",
         ["fable"] = "bf_emma",
@@ -124,8 +143,138 @@ public static class NeuralKokoroEngine
 
     public static string GetVoicesPath() => Path.Combine(GetNeuralDirectory(), "voices-v1.0.bin");
 
+    public static string GetCustomPresetsPath() => Path.Combine(GetNeuralDirectory(), "custom_voices.json");
+
     public static bool IsInstalled =>
         File.Exists(GetRuntimeLibPath()) && File.Exists(GetModelPath()) && File.Exists(GetVoicesPath());
+
+    public static string SanitizePresetName(string raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var sb = new StringBuilder(Math.Min(raw.Length, 48));
+        foreach (char c in raw.Trim().ToLowerInvariant())
+        {
+            if (char.IsLetterOrDigit(c) || c == '_' || c == '-')
+                sb.Append(c);
+            else if (char.IsWhiteSpace(c) && sb.Length > 0 && sb[^1] != '_')
+                sb.Append('_');
+            if (sb.Length >= 48) break;
+        }
+        return sb.ToString().Trim('_', '-');
+    }
+
+    public static IReadOnlyList<CustomVoicePreset> ListCustomVoicePresets()
+    {
+        lock (PresetSync)
+        {
+            var dict = LoadPresetsLocked();
+            return dict.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToArray();
+        }
+    }
+
+    public static CustomVoicePreset? TryGetCustomVoicePreset(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return null;
+        string key = name.Trim();
+        lock (PresetSync)
+        {
+            var dict = LoadPresetsLocked();
+            return dict.TryGetValue(key, out var preset) ? preset : null;
+        }
+    }
+
+    public static CustomVoicePreset SaveCustomVoicePreset(CustomVoicePreset preset)
+    {
+        string cleanName = SanitizePresetName(preset.Name);
+        if (string.IsNullOrWhiteSpace(cleanName))
+            throw new ArgumentException("Preset name must contain at least one letter or digit.");
+        string cleanRecipe = (preset.Recipe ?? "").Trim();
+        if (string.IsNullOrWhiteSpace(cleanRecipe))
+            throw new ArgumentException("Voice recipe cannot be empty (e.g. '0.65*af_heart+0.35*af_bella').");
+
+        var saved = new CustomVoicePreset(
+            Name: cleanName,
+            Recipe: cleanRecipe,
+            Speed: Math.Clamp(float.IsFinite(preset.Speed) ? preset.Speed : 1.0f, 0.5f, 2.0f),
+            PitchSemitones: Math.Clamp(float.IsFinite(preset.PitchSemitones) ? preset.PitchSemitones : 0f, -12f, 12f),
+            FormantSemitones: Math.Clamp(float.IsFinite(preset.FormantSemitones) ? preset.FormantSemitones : 0f, -6f, 6f),
+            Notes: (preset.Notes ?? "").Trim(),
+            UpdatedUtc: DateTime.UtcNow);
+
+        lock (PresetSync)
+        {
+            var dict = LoadPresetsLocked();
+            dict[cleanName] = saved;
+            SavePresetsLocked(dict);
+            return saved;
+        }
+    }
+
+    public static bool DeleteCustomVoicePreset(string name)
+    {
+        string cleanName = SanitizePresetName(name);
+        if (string.IsNullOrWhiteSpace(cleanName)) return false;
+        lock (PresetSync)
+        {
+            var dict = LoadPresetsLocked();
+            if (!dict.Remove(cleanName)) return false;
+            SavePresetsLocked(dict);
+            return true;
+        }
+    }
+
+    private static Dictionary<string, CustomVoicePreset> LoadPresetsLocked()
+    {
+        string path = GetCustomPresetsPath();
+        if (File.Exists(path))
+        {
+            DateTime mtime = File.GetLastWriteTimeUtc(path);
+            if (_customPresets != null && _customPresetsMtimeUtc == mtime)
+                return _customPresets;
+
+            try
+            {
+                string json = File.ReadAllText(path, Encoding.UTF8);
+                var list = JsonSerializer.Deserialize<List<CustomVoicePreset>>(json, PresetJsonOpts);
+                var dict = new Dictionary<string, CustomVoicePreset>(StringComparer.OrdinalIgnoreCase);
+                if (list != null)
+                {
+                    foreach (var p in list)
+                    {
+                        string k = SanitizePresetName(p.Name);
+                        if (!string.IsNullOrWhiteSpace(k) && !string.IsNullOrWhiteSpace(p.Recipe))
+                            dict[k] = p with { Name = k };
+                    }
+                }
+                _customPresets = dict;
+                _customPresetsMtimeUtc = mtime;
+                return dict;
+            }
+            catch
+            {
+                // Fall back to seeded presets if JSON is unreadable
+            }
+        }
+
+        var seeded = new Dictionary<string, CustomVoicePreset>(StringComparer.OrdinalIgnoreCase);
+        foreach (var p in SeededCompanionPresets)
+            seeded[p.Name] = p with { UpdatedUtc = DateTime.UtcNow };
+        _customPresets = seeded;
+        try { SavePresetsLocked(seeded); } catch { }
+        return seeded;
+    }
+
+    private static void SavePresetsLocked(Dictionary<string, CustomVoicePreset> dict)
+    {
+        string dir = GetNeuralDirectory();
+        Directory.CreateDirectory(dir);
+        string path = GetCustomPresetsPath();
+        string tmp = path + ".tmp";
+        var ordered = dict.Values.OrderBy(p => p.Name, StringComparer.OrdinalIgnoreCase).ToList();
+        File.WriteAllText(tmp, JsonSerializer.Serialize(ordered, PresetJsonOpts), Encoding.UTF8);
+        File.Move(tmp, path, overwrite: true);
+        _customPresetsMtimeUtc = File.GetLastWriteTimeUtc(path);
+    }
 
     public static NeuralVoicePackStatus GetStatus()
     {
@@ -331,8 +480,25 @@ public static class NeuralKokoroEngine
         opts ??= new VocalSynthOptions();
 
         string voiceSpec = string.IsNullOrWhiteSpace(opts.SpeakerId) ? "default" : opts.SpeakerId.Trim();
-        if (VoiceAliases.TryGetValue(voiceSpec, out string? mapped))
+        float effectiveSpeed = opts.Speed;
+        float effectivePitch = opts.PitchShiftSemitones;
+        float effectiveFormant = opts.FormantShiftSemitones;
+
+        var customPreset = TryGetCustomVoicePreset(voiceSpec);
+        if (customPreset != null)
+        {
+            voiceSpec = customPreset.Recipe;
+            if (MathF.Abs(effectiveSpeed - 1.0f) < 0.005f && MathF.Abs(customPreset.Speed - 1.0f) >= 0.005f)
+                effectiveSpeed = customPreset.Speed;
+            if (MathF.Abs(effectivePitch) < 0.01f && MathF.Abs(customPreset.PitchSemitones) >= 0.01f)
+                effectivePitch = customPreset.PitchSemitones;
+            if (MathF.Abs(effectiveFormant) < 0.01f && MathF.Abs(customPreset.FormantSemitones) >= 0.01f)
+                effectiveFormant = customPreset.FormantSemitones;
+        }
+        else if (VoiceAliases.TryGetValue(voiceSpec, out string? mapped))
+        {
             voiceSpec = mapped;
+        }
 
         // Split long texts cleanly on sentence boundaries while keeping short utterances single-pass
         var sentences = SplitSentences(text, maxChars: 240);
@@ -348,7 +514,7 @@ public static class NeuralKokoroEngine
 
             int styleRow = Math.Clamp(tokens.Length - 2, 0, 509);
             float[] styleVec = ResolveStyleVector(voiceSpec, styleRow);
-            float[] raw = _runtime!.RunKokoro(tokens, styleVec, opts.Speed);
+            float[] raw = _runtime!.RunKokoro(tokens, styleVec, effectiveSpeed);
             chunks.Add(raw);
         }
 
@@ -366,8 +532,8 @@ public static class NeuralKokoroEngine
 
         // Optional post-processing: pitch shift, vocal-tract formant shift, vibrato, or reference timbre transfer
         bool needsVoiceTransform =
-            MathF.Abs(opts.PitchShiftSemitones) > 0.05f ||
-            MathF.Abs(opts.FormantShiftSemitones) > 0.05f ||
+            MathF.Abs(effectivePitch) > 0.05f ||
+            MathF.Abs(effectiveFormant) > 0.05f ||
             !string.IsNullOrWhiteSpace(opts.ReferenceWavPath) ||
             !string.IsNullOrWhiteSpace(opts.MelodyScore);
 
@@ -387,7 +553,7 @@ public static class NeuralKokoroEngine
                     mel = VocalDspProfiler.ApplyReferenceTimbreAdaptation(mel, VocalDspProfiler.ExtractSpeakerReference(refWav), opts.ReferenceTimbreBlend);
                 audio = VocalDspProfiler.SynthesizeHarmonicPlusNoise(
                     mel, melodyF0, voiced, 24000, 1024, 256,
-                    opts.PitchShiftSemitones, 18, opts.FormantShiftSemitones, opts.VibratoDepthSemitones, opts.VibratoRateHz, opts.ApplyMastering);
+                    effectivePitch, 18, effectiveFormant, opts.VibratoDepthSemitones, opts.VibratoRateHz, opts.ApplyMastering);
             }
             else
             {
@@ -395,9 +561,9 @@ public static class NeuralKokoroEngine
                     new WavAudioData(24000, 1, 16, 1, audio),
                     new VoiceConversionOptions
                     {
-                        PitchShiftSemitones = opts.PitchShiftSemitones,
-                        FormantShiftSemitones = opts.FormantShiftSemitones,
-                        VibratoDepthSemitones = MathF.Abs(opts.PitchShiftSemitones) > 0.05f ? opts.VibratoDepthSemitones : 0f,
+                        PitchShiftSemitones = effectivePitch,
+                        FormantShiftSemitones = effectiveFormant,
+                        VibratoDepthSemitones = MathF.Abs(effectivePitch) > 0.05f ? opts.VibratoDepthSemitones : 0f,
                         VibratoRateHz = opts.VibratoRateHz,
                         TimbreBlend = opts.ReferenceTimbreBlend,
                         ApplyMastering = opts.ApplyMastering

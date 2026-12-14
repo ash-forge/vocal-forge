@@ -145,6 +145,7 @@ public partial class MainWindow : Window
         StartEmbeddedServer();
         RescanCheckpoints();
         UpdateSynthDemoBadge();
+        RefreshVoiceBlenderData();
 
         SynthCkptBox.TextChanged += (_, _) => UpdateSynthDemoBadge();
         Activate();
@@ -1094,6 +1095,7 @@ public partial class MainWindow : Window
             await NeuralKokoroEngine.EnsureInstalledAsync(line =>
                 Dispatcher.Invoke(() => { SynthLogBox.AppendText(line + "\n"); SynthLogBox.ScrollToEnd(); }));
             UpdateSynthDemoBadge();
+            RefreshVoiceBlenderData();
         }
         catch (Exception ex)
         {
@@ -1228,6 +1230,223 @@ public partial class MainWindow : Window
         catch (Exception ex)
         {
             SynthLogBox.Text = $"Inspect error: {ex.Message}";
+        }
+    }
+
+    // ────────────────────────── VISUAL VOICE BLENDER & PRESETS ──────────────────────────
+
+    private bool _suppressBlendEvents;
+    private IReadOnlyList<CustomVoicePreset> _savedPresets = Array.Empty<CustomVoicePreset>();
+
+    private void RefreshVoiceBlenderData()
+    {
+        if (BlendVoiceACombo == null || BlendVoiceBCombo == null || BlendVoiceCCombo == null || SavedPresetsCombo == null) return;
+        _suppressBlendEvents = true;
+        try
+        {
+            var st = NeuralKokoroEngine.GetStatus();
+            var voices = st.Voices.Count > 0
+                ? st.Voices
+                : new[] { "af_heart", "af_bella", "af_nova", "af_sky", "af_aoede", "am_michael", "am_adam", "bf_emma", "bm_george" };
+
+            PopulateVoiceCombo(BlendVoiceACombo, voices, "af_heart", includeNone: false);
+            PopulateVoiceCombo(BlendVoiceBCombo, voices, "af_bella", includeNone: false);
+            PopulateVoiceCombo(BlendVoiceCCombo, voices, "", includeNone: true);
+
+            _savedPresets = NeuralKokoroEngine.ListCustomVoicePresets();
+            string? prevPreset = (SavedPresetsCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+            SavedPresetsCombo.Items.Clear();
+            foreach (var p in _savedPresets)
+            {
+                SavedPresetsCombo.Items.Add(new ComboBoxItem
+                {
+                    Content = $"{p.Name}  —  {p.Recipe}  ({p.Speed:F2}x)",
+                    Tag = p.Name
+                });
+            }
+            if (SavedPresetsCombo.Items.Count > 0)
+            {
+                int idx = 0;
+                if (!string.IsNullOrEmpty(prevPreset))
+                {
+                    for (int i = 0; i < SavedPresetsCombo.Items.Count; i++)
+                        if ((SavedPresetsCombo.Items[i] as ComboBoxItem)?.Tag as string == prevPreset) { idx = i; break; }
+                }
+                SavedPresetsCombo.SelectedIndex = idx;
+            }
+        }
+        finally
+        {
+            _suppressBlendEvents = false;
+        }
+        ComputeWpfBlendRecipe();
+    }
+
+    private static void PopulateVoiceCombo(ComboBox combo, IReadOnlyList<string> voices, string defaultVoice, bool includeNone)
+    {
+        string? prev = (combo.SelectedItem as ComboBoxItem)?.Tag as string;
+        combo.Items.Clear();
+        if (includeNone)
+            combo.Items.Add(new ComboBoxItem { Content = "(none)", Tag = "" });
+        foreach (string v in voices)
+            combo.Items.Add(new ComboBoxItem { Content = v, Tag = v });
+
+        string target = prev ?? defaultVoice;
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (((combo.Items[i] as ComboBoxItem)?.Tag as string) == target)
+            {
+                combo.SelectedIndex = i;
+                return;
+            }
+        }
+        if (combo.Items.Count > 0) combo.SelectedIndex = 0;
+    }
+
+    private string ComputeWpfBlendRecipe()
+    {
+        if (BlendVoiceACombo == null || BlendWeightASlider == null) return "af_heart";
+        string vA = (BlendVoiceACombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        string vB = (BlendVoiceBCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        string vC = (BlendVoiceCCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
+        int wA = (int)Math.Round(BlendWeightASlider.Value);
+        int wB = (int)Math.Round(BlendWeightBSlider.Value);
+        int wC = (int)Math.Round(BlendWeightCSlider.Value);
+
+        if (BlendWeightALabel != null) BlendWeightALabel.Text = $"Voice A · {wA}%";
+        if (BlendWeightBLabel != null) BlendWeightBLabel.Text = $"Voice B · {wB}%";
+        if (BlendWeightCLabel != null) BlendWeightCLabel.Text = $"Voice C (Opt) · {wC}%";
+
+        var active = new List<(string Voice, int Weight)>();
+        if (!string.IsNullOrWhiteSpace(vA) && wA > 0) active.Add((vA, wA));
+        if (!string.IsNullOrWhiteSpace(vB) && wB > 0) active.Add((vB, wB));
+        if (!string.IsNullOrWhiteSpace(vC) && wC > 0) active.Add((vC, wC));
+
+        string recipe;
+        if (active.Count == 0) recipe = string.IsNullOrWhiteSpace(vA) ? "af_heart" : vA;
+        else if (active.Count == 1) recipe = active[0].Voice;
+        else
+        {
+            float sum = active.Sum(x => x.Weight);
+            recipe = string.Join("+", active.Select(x => $"{(x.Weight / sum).ToString("F2", CultureInfo.InvariantCulture)}*{x.Voice}"));
+        }
+
+        if (BlendRecipeBox != null) BlendRecipeBox.Text = recipe;
+        return recipe;
+    }
+
+    private void OnBlendSelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (!_suppressBlendEvents) ComputeWpfBlendRecipe();
+    }
+
+    private void OnBlendSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
+    {
+        if (!_suppressBlendEvents) ComputeWpfBlendRecipe();
+    }
+
+    private void OnBlendUseClick(object sender, RoutedEventArgs e)
+    {
+        string recipe = ComputeWpfBlendRecipe();
+        SynthSpeakerBox.Text = recipe;
+        SynthLogBox.Text = $"Loaded blend recipe into Synth speaker: {recipe}";
+    }
+
+    private void OnBlendAuditionClick(object sender, RoutedEventArgs e)
+    {
+        SynthSpeakerBox.Text = ComputeWpfBlendRecipe();
+        OnSynthPlayClick(sender, e);
+    }
+
+    private void OnBlendSavePresetClick(object sender, RoutedEventArgs e)
+    {
+        string name = BlendPresetNameBox.Text.Trim();
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            SynthLogBox.Text = "Enter a companion preset name first (e.g. ash or lyra).";
+            return;
+        }
+        try
+        {
+            string recipe = ComputeWpfBlendRecipe();
+            var saved = NeuralKokoroEngine.SaveCustomVoicePreset(new CustomVoicePreset(
+                Name: name,
+                Recipe: recipe,
+                Speed: (float)SynthSpeedSlider.Value,
+                PitchSemitones: (float)SynthPitchSlider.Value,
+                FormantSemitones: (float)SynthFormantSlider.Value,
+                Notes: BlendPresetNotesBox.Text.Trim()));
+            SynthSpeakerBox.Text = saved.Name;
+            RefreshVoiceBlenderData();
+            SynthLogBox.Text = $"Saved companion voice preset '{saved.Name}' ({saved.Recipe}) -> {NeuralKokoroEngine.GetCustomPresetsPath()}";
+        }
+        catch (Exception ex)
+        {
+            SynthLogBox.Text = $"Save preset error: {ex.Message}";
+        }
+    }
+
+    private void OnBlendLoadPresetClick(object sender, RoutedEventArgs e)
+    {
+        string? name = (SavedPresetsCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        var preset = _savedPresets.FirstOrDefault(p => p.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (preset == null) return;
+
+        _suppressBlendEvents = true;
+        try
+        {
+            SynthSpeakerBox.Text = preset.Name;
+            BlendPresetNameBox.Text = preset.Name;
+            BlendPresetNotesBox.Text = preset.Notes;
+            SynthSpeedSlider.Value = Math.Clamp(preset.Speed, 0.5, 2.0);
+            SynthPitchSlider.Value = Math.Clamp(preset.PitchSemitones, -12, 12);
+            SynthFormantSlider.Value = Math.Clamp(preset.FormantSemitones, -6, 6);
+
+            var parts = preset.Recipe.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parsed = new List<(string Voice, float Weight)>();
+            foreach (string part in parts.Take(3))
+            {
+                int star = part.IndexOf('*');
+                if (star > 0 && float.TryParse(part[..star].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float w))
+                    parsed.Add((part[(star + 1)..].Trim(), MathF.Max(0.05f, w)));
+                else
+                    parsed.Add((part.Trim(), 1f));
+            }
+            float sum = MathF.Max(0.01f, parsed.Sum(x => x.Weight));
+
+            SetSlot(BlendVoiceACombo, BlendWeightASlider, parsed.Count > 0 ? parsed[0].Voice : "af_heart", parsed.Count > 0 ? parsed[0].Weight / sum * 100f : 100f);
+            SetSlot(BlendVoiceBCombo, BlendWeightBSlider, parsed.Count > 1 ? parsed[1].Voice : "af_bella", parsed.Count > 1 ? parsed[1].Weight / sum * 100f : 0f);
+            SetSlot(BlendVoiceCCombo, BlendWeightCSlider, parsed.Count > 2 ? parsed[2].Voice : "", parsed.Count > 2 ? parsed[2].Weight / sum * 100f : 0f);
+        }
+        finally
+        {
+            _suppressBlendEvents = false;
+        }
+        ComputeWpfBlendRecipe();
+        SynthLogBox.Text = $"Loaded companion preset '{preset.Name}': {preset.Recipe}";
+    }
+
+    private static void SetSlot(ComboBox combo, Slider slider, string voice, float pct)
+    {
+        for (int i = 0; i < combo.Items.Count; i++)
+        {
+            if (((combo.Items[i] as ComboBoxItem)?.Tag as string) == voice)
+            {
+                combo.SelectedIndex = i;
+                break;
+            }
+        }
+        slider.Value = Math.Clamp(Math.Round(pct / 5.0) * 5.0, 0, 100);
+    }
+
+    private void OnBlendDeletePresetClick(object sender, RoutedEventArgs e)
+    {
+        string? name = (SavedPresetsCombo.SelectedItem as ComboBoxItem)?.Tag as string;
+        if (string.IsNullOrWhiteSpace(name)) return;
+        if (NeuralKokoroEngine.DeleteCustomVoicePreset(name))
+        {
+            RefreshVoiceBlenderData();
+            SynthLogBox.Text = $"Deleted companion voice preset '{name}'.";
         }
     }
 }

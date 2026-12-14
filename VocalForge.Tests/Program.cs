@@ -40,6 +40,7 @@ public static class TestRunner
             RunTest("EmbeddedApiServerOpenAiSpeechAndModels", () => TestApiServerOpenAiTtsAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("EmbeddedApiServerAsyncJobsAndApiKeyAuth", () => TestApiServerJobsAndAuthAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("EmbeddedApiServerV3ConvertMicSaveVoicesAndHavenProbe", () => TestApiServerV3RoutesAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("CustomVoicePresetsApiAndBlendSynthesis", () => TestCustomVoicePresetsAsync(tempRoot).GetAwaiter().GetResult());
         }
         finally
         {
@@ -620,6 +621,65 @@ public static class TestRunner
         probeResp.EnsureSuccessStatusCode();
         using var probeDoc = JsonDocument.Parse(await probeResp.Content.ReadAsStringAsync());
         Assert(probeDoc.RootElement.GetProperty("Reachable").GetBoolean(), "Haven probe against live HTTP endpoint should return Reachable=true");
+    }
+
+    private static async Task TestCustomVoicePresetsAsync(string tempRoot)
+    {
+        string presetName = $"vf_test_blend_{Guid.NewGuid():N}"[..20];
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        try
+        {
+            // 1. Save custom blended companion voice preset via REST API
+            var saveBody = JsonSerializer.Serialize(new
+            {
+                name = presetName,
+                recipe = "0.60*af_heart+0.40*af_bella",
+                speed = 1.05,
+                pitch_semitones = 0,
+                formant_semitones = 0,
+                notes = "Automated blend verification preset"
+            });
+            using var saveResp = await http.PostAsync("/api/voices/presets", new StringContent(saveBody, Encoding.UTF8, "application/json"));
+            saveResp.EnsureSuccessStatusCode();
+            using var saveDoc = JsonDocument.Parse(await saveResp.Content.ReadAsStringAsync());
+            var savedEl = saveDoc.RootElement.GetProperty("preset");
+            Assert(savedEl.GetProperty("Name").GetString() == presetName &&
+                   savedEl.GetProperty("Recipe").GetString() == "0.60*af_heart+0.40*af_bella",
+                "POST /api/voices/presets response missing saved preset");
+
+            // 2. Verify /v1/audio/voices and /api/voices/presets expose the saved companion preset
+            string voicesJson = await http.GetStringAsync("/v1/audio/voices");
+            Assert(voicesJson.Contains(presetName, StringComparison.OrdinalIgnoreCase) && voicesJson.Contains("\"presets\"", StringComparison.Ordinal),
+                "/v1/audio/voices missing custom preset");
+
+            // 3. Synthesize audio using the named preset via OpenAI /v1/audio/speech
+            var speechBody = JsonSerializer.Serialize(new
+            {
+                model = "vocal-forge-default",
+                voice = presetName,
+                input = "Custom voice blend check complete.",
+                response_format = "wav"
+            });
+            using var speechResp = await http.PostAsync("/v1/audio/speech", new StringContent(speechBody, Encoding.UTF8, "application/json"));
+            speechResp.EnsureSuccessStatusCode();
+            byte[] wav = await speechResp.Content.ReadAsByteArrayAsync();
+            var decoded = NativeWavCodec.DecodeWav(wav);
+            Assert(decoded.SampleRate == 24000 && decoded.DurationSeconds > 0.4, $"Blend preset TTS invalid: {decoded.SampleRate}Hz {decoded.DurationSeconds:F2}s");
+
+            // 4. Delete preset via DELETE /api/voices/presets/{name}
+            using var delResp = await http.DeleteAsync($"/api/voices/presets/{presetName}");
+            delResp.EnsureSuccessStatusCode();
+            string delJson = await delResp.Content.ReadAsStringAsync();
+            Assert(delJson.Contains("\"deleted\":true", StringComparison.Ordinal), "DELETE /api/voices/presets/{name} did not report deleted=true");
+            Assert(NeuralKokoroEngine.TryGetCustomVoicePreset(presetName) == null, "Deleted preset still present in store");
+        }
+        finally
+        {
+            NeuralKokoroEngine.DeleteCustomVoicePreset(presetName);
+        }
     }
 
     private static async Task<string> WaitForJobAsync(HttpClient http, string jobId)

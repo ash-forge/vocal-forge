@@ -416,13 +416,71 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
 
         if (method == "GET" && path == "/v1/audio/voices")
         {
-            var voices = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "default", "ash", "daniel", "haven" };
+            var presets = NeuralKokoroEngine.ListCustomVoicePresets();
             var neural = NeuralKokoroEngine.GetStatus();
-            foreach (var v in neural.Voices) voices.Add(v);
+            var voices = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            void AddVoice(string v)
+            {
+                if (!string.IsNullOrWhiteSpace(v) && seen.Add(v))
+                    voices.Add(v);
+            }
+
+            foreach (var p in presets) AddVoice(p.Name);
+            AddVoice("default");
+            foreach (var v in neural.Voices) AddVoice(v);
             foreach (var c in VocalCheckpointInspector.DiscoverCheckpoints(WorkspaceDir, 32))
                 foreach (var spk in c.Speakers)
-                    if (!string.IsNullOrWhiteSpace(spk)) voices.Add(spk);
-            return JsonOk(new { neural_installed = neural.Installed, voices = voices.OrderBy(v => v).ToArray() });
+                    AddVoice(spk);
+
+            return JsonOk(new
+            {
+                neural_installed = neural.Installed,
+                voices,
+                presets,
+                kokoro_voices = neural.Voices
+            });
+        }
+
+        if (method == "GET" && path == "/api/voices/presets")
+        {
+            var neural = NeuralKokoroEngine.GetStatus();
+            return JsonOk(new
+            {
+                ok = true,
+                neural_installed = neural.Installed,
+                presets = NeuralKokoroEngine.ListCustomVoicePresets(),
+                kokoro_voices = neural.Voices
+            });
+        }
+
+        if (method == "POST" && path == "/api/voices/presets")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string name = GetStr(doc.RootElement, "name") ?? GetStr(doc.RootElement, "Name") ?? "";
+            string recipe = GetStr(doc.RootElement, "recipe") ?? GetStr(doc.RootElement, "Recipe") ?? "";
+            float speed = GetFloat(doc.RootElement, "speed", GetFloat(doc.RootElement, "Speed", 1.0f));
+            float pitch = GetFloat(doc.RootElement, "pitch_semitones", GetFloat(doc.RootElement, "PitchSemitones", 0f));
+            float formant = GetFloat(doc.RootElement, "formant_semitones", GetFloat(doc.RootElement, "FormantSemitones", 0f));
+            string notes = GetStr(doc.RootElement, "notes") ?? GetStr(doc.RootElement, "Notes") ?? "";
+
+            try
+            {
+                var saved = NeuralKokoroEngine.SaveCustomVoicePreset(new CustomVoicePreset(name, recipe, speed, pitch, formant, notes));
+                return JsonOk(new { ok = true, preset = saved, presets = NeuralKokoroEngine.ListCustomVoicePresets() });
+            }
+            catch (ArgumentException aex)
+            {
+                return JsonError("400 Bad Request", aex.Message);
+            }
+        }
+
+        if (method == "DELETE" && path.StartsWith("/api/voices/presets/", StringComparison.Ordinal))
+        {
+            string rawName = Uri.UnescapeDataString(path["/api/voices/presets/".Length..]).Trim();
+            bool deleted = NeuralKokoroEngine.DeleteCustomVoicePreset(rawName);
+            return JsonOk(new { ok = true, deleted, name = rawName, presets = NeuralKokoroEngine.ListCustomVoicePresets() });
         }
 
         if (method == "GET" && path == "/api/neural/status")
@@ -797,148 +855,6 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             return JsonOk(new { ok = true, job_id = job.Id, job = job.ToSnapshot() });
         }
 
-        if (method == "POST" && path == "/api/demo-train")
-        {
-            using var doc = ParseJsonBody(bodyBytes);
-            int steps = Math.Clamp(GetInt(doc.RootElement, "steps", 90), 20, 2000);
-            int hiddenDim = Math.Clamp(GetInt(doc.RootElement, "hidden_dim", 96), 32, 256);
-            string runRoot = Path.Combine(WorkspaceDir, "demo_voice_run");
-
-            VocalForgeJob job = StartBackgroundJob("demo-train", j =>
-            {
-                string rawDir = Path.Combine(runRoot, "raw");
-                string curDir = Path.Combine(runRoot, "curated_24k");
-                string outDir = Path.Combine(runRoot, "model");
-
-                j.AppendLog("Generating synthetic 2-speaker formant corpus (ash & daniel)...");
-                var (_, clipCount, speakers) = VocalDspProfiler.GenerateSyntheticDemoCorpus(rawDir);
-                j.AppendLog($"Generated {clipCount} 24 kHz WAV+TXT clips for speakers: {string.Join(", ", speakers)}.");
-
-                var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.HavenVoice);
-                cfg.MinClipSec = 0.8f;
-                var curateOpts = new DatasetCurateOptions { PackTarShard = true, EnforceMinSnr = false, SilenceThresholdDbfs = -40f };
-                var rep = VoiceDatasetFoundry.BuildDataset(rawDir, curDir, cfg, true, curateOpts, j.AppendLog, j.Cts.Token);
-                j.AppendLog($"Curated {rep.SegmentsExported} segments -> {rep.ManifestJsonlPath}");
-
-                var samples = LoadTrainingSamplesFromManifest(curDir, rep.ManifestJsonlPath, j.Cts.Token);
-                var trainer = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 24, hiddenDim: hiddenDim, melBins: 80);
-                var summary = trainer.TrainOnSamples(samples, outDir, steps, 3e-3f, m =>
-                {
-                    j.RecordMetrics(m);
-                    if (m.Step == 1 || m.Step % 10 == 0 || m.Step == m.TotalSteps)
-                        j.AppendLog($"Step {m.Step}/{m.TotalSteps} | FlowLoss={m.FlowLoss:F4} | LR={m.LearningRate:F5} | {m.StepTimeMs:F1}ms");
-                }, j.Cts.Token);
-
-                DefaultCheckpointPath = summary.CheckpointPath;
-                if (summary.PreviewWavPath != null && File.Exists(summary.PreviewWavPath))
-                {
-                    string tok = StoreAudioBytes(File.ReadAllBytes(summary.PreviewWavPath));
-                    j.SetPreviewAudioUrl($"/api/audio/{tok}");
-                }
-                j.AppendLog($"Demo VFMEL003 voice trained! BestLoss={summary.BestLoss:F4} -> {summary.CheckpointPath}");
-                return new { raw_dir = rawDir, curated_dir = curDir, summary };
-            });
-
-            return JsonOk(new { ok = true, job_id = job.Id, job = job.ToSnapshot() });
-        }
-
-        if (method == "POST" && path == "/api/mic/save")
-        {
-            if (bodyBytes.Length < 44)
-                return JsonError("400 Bad Request", "Raw binary .wav recording payload required.");
-
-            string rawSpk = headers.TryGetValue("X-Speaker", out var sHdr) ? sHdr : "default";
-            string speaker = SanitizeFolderToken(rawSpk, "default");
-            string transcript = headers.TryGetValue("X-Transcript", out var tHdr) ? Uri.UnescapeDataString(tHdr).Trim() : "";
-            string baseDir = headers.TryGetValue("X-Dataset-Dir", out var dHdr) && !string.IsNullOrWhiteSpace(dHdr)
-                ? Path.GetFullPath(Uri.UnescapeDataString(dHdr).Trim())
-                : Path.Combine(WorkspaceDir, "recordings");
-
-            string spkDir = Path.Combine(baseDir, speaker);
-            Directory.CreateDirectory(spkDir);
-
-            WavAudioData wav = NativeWavCodec.DecodeWav(bodyBytes);
-            float[] mono24 = wav.SampleRate == 24000 ? wav.MonoSamples : NativeWavCodec.ResampleSinc(wav.MonoSamples, wav.SampleRate, 24000);
-            float[] mastered = VocalDspProfiler.ApplyBroadcastMastering(mono24, 24000, 70f, -19.0f);
-            byte[] cleanWavBytes = NativeWavCodec.EncodeWavPcm16(mastered, 24000);
-
-            string stem = $"{speaker}_{DateTime.UtcNow:yyyyMMdd_HHmmss_fff}";
-            string wavPath = Path.Combine(spkDir, stem + ".wav");
-            File.WriteAllBytes(wavPath, cleanWavBytes);
-            if (!string.IsNullOrWhiteSpace(transcript))
-                File.WriteAllText(Path.Combine(spkDir, stem + ".txt"), transcript, Encoding.UTF8);
-
-            VocalAuditVisualization viz = VocalDspProfiler.AnalyzeWithVisualization(NativeWavCodec.DecodeWav(cleanWavBytes), wavPath);
-            string token = StoreAudioBytes(cleanWavBytes);
-            return JsonOk(new
-            {
-                ok = true,
-                saved_wav = wavPath,
-                dataset_root = baseDir,
-                speaker,
-                transcript,
-                audio_url = $"/api/audio/{token}",
-                profile = viz.Profile,
-                waveform_min = viz.WaveformMin,
-                waveform_max = viz.WaveformMax,
-                f0_contour_hz = viz.F0ContourHz,
-                mel_rows = viz.MelHeatmapRows,
-                mel_cols = viz.MelHeatmapCols,
-                mel_heatmap_base64 = Convert.ToBase64String(viz.MelHeatmapBytes)
-            });
-        }
-
-        if (method == "POST" && path == "/api/convert")
-        {
-            using var doc = ParseJsonBody(bodyBytes);
-            string srcPath = GetStr(doc.RootElement, "source_path") ?? "";
-            if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath))
-                return JsonError("400 Bad Request", "Valid existing source_path (.wav) required.");
-
-            string? refPath = GetStr(doc.RootElement, "reference_path");
-            WavAudioData srcWav = NativeWavCodec.ReadWav(srcPath);
-            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
-
-            var opts = new VoiceConversionOptions
-            {
-                PitchShiftSemitones = Math.Clamp(GetFloat(doc.RootElement, "pitch_semitones", 0f), -12f, 12f),
-                FormantShiftSemitones = Math.Clamp(GetFloat(doc.RootElement, "formant_semitones", 0f), -6f, 6f),
-                VibratoDepthSemitones = Math.Clamp(GetFloat(doc.RootElement, "vibrato_depth", 0f), 0f, 1.5f),
-                VibratoRateHz = Math.Clamp(GetFloat(doc.RootElement, "vibrato_rate_hz", 5.5f), 2f, 10f),
-                TimbreBlend = Math.Clamp(GetFloat(doc.RootElement, "timbre_blend", 0.55f), 0f, 1f),
-                ApplyMastering = GetBool(doc.RootElement, "mastering", true),
-                Vocoder = (GetStr(doc.RootElement, "vocoder") ?? "").Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase)
-                    ? VocoderMode.FastGriffinLim
-                    : VocoderMode.HarmonicPlusNoise
-            };
-
-            return BuildConvertResponse(srcWav, opts, refWav);
-        }
-
-        if (method == "POST" && path == "/api/convert/upload")
-        {
-            if (bodyBytes.Length < 44)
-                return JsonError("400 Bad Request", "Upload raw binary .wav bytes (minimum 44 bytes).");
-
-            WavAudioData srcWav = NativeWavCodec.DecodeWav(bodyBytes);
-            float pitch = headers.TryGetValue("X-Pitch", out var ph) && float.TryParse(ph, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float pv) ? Math.Clamp(pv, -12f, 12f) : 0f;
-            float formant = headers.TryGetValue("X-Formant", out var fh) && float.TryParse(fh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fv) ? Math.Clamp(fv, -6f, 6f) : 0f;
-            float vib = headers.TryGetValue("X-Vibrato", out var vh) && float.TryParse(vh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float vv) ? Math.Clamp(vv, 0f, 1.5f) : 0f;
-            float blend = headers.TryGetValue("X-Timbre-Blend", out var bh) && float.TryParse(bh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float bv) ? Math.Clamp(bv, 0f, 1f) : 0.55f;
-            string? refPath = headers.TryGetValue("X-Ref-Path", out var rh) && !string.IsNullOrWhiteSpace(rh) ? Uri.UnescapeDataString(rh).Trim() : null;
-            WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadWav(refPath) : null;
-
-            var opts = new VoiceConversionOptions
-            {
-                PitchShiftSemitones = pitch,
-                FormantShiftSemitones = formant,
-                VibratoDepthSemitones = vib,
-                TimbreBlend = blend,
-                ApplyMastering = true
-            };
-            return BuildConvertResponse(srcWav, opts, refWav);
-        }
-
         if (method == "POST" && path == "/api/synth")
         {
             using var doc = ParseJsonBody(bodyBytes);
@@ -1280,8 +1196,8 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {bodyBytes.Length}\r\n" +
             $"Access-Control-Allow-Origin: *\r\n" +
-            $"Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n" +
-            $"Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-File-Name\r\n" +
+            $"Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n" +
+            $"Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-File-Name, X-Speaker, X-Transcript, X-Dataset-Dir, X-Pitch, X-Formant, X-Vibrato, X-Timbre-Blend, X-Ref-Path\r\n" +
             $"X-Content-Type-Options: nosniff\r\n" +
             $"X-Frame-Options: DENY\r\n" +
             $"Cache-Control: no-store\r\n" +

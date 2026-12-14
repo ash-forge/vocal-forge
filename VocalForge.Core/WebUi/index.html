@@ -387,15 +387,13 @@
         </div>
       </div>
       <div class="row" style="margin-bottom:12px;">
-        <span class="muted">Quick Human Voices:</span>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="ash">✨ Ash (Blend)</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="daniel">🎙️ Daniel (am_michael)</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_heart">af_heart</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_bella">af_bella</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_nova">af_nova</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="am_adam">am_adam</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bf_emma">bf_emma (UK)</button>
-        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bm_george">bm_george (UK)</button>
+        <span class="muted">Saved Companion Voices:</span>
+        <div id="sy-presets-bar" class="row" style="gap:6px;">
+          <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="ash">✨ ash</button>
+          <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="daniel">🎙️ daniel</button>
+          <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="ava">✨ ava</button>
+          <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="haven">✨ haven</button>
+        </div>
       </div>
       <div class="row" style="margin-bottom:12px;">
         <div class="field"><label>Speed: <span id="sy-speed-lbl">1.00x</span></label><input id="sy-speed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" /></div>
@@ -431,6 +429,55 @@
         <canvas id="sy-mel-canvas" width="900" height="140" style="display:none;"></canvas>
       </div>
       <pre id="sy-phonemes">Click "Preview G2P Phonemes" or "Synthesize Audio".</pre>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <h2 style="margin:0;">🎛️ Visual Voice Blender &amp; Companion Preset Designer</h2>
+        <span class="badge b-info">Synced to /v1/audio/voices &amp; Haven Server CS</span>
+      </div>
+      <p class="muted" style="margin-top:0;">Mix up to 3 studio Kokoro voices in real time and save named companion presets (including current Speed, Pitch &amp; Formant defaults) straight to <code>custom_voices.json</code>.</p>
+
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field">
+          <label>Voice Slot A · <span id="bl-w1-lbl" class="mono">65%</span></label>
+          <select id="bl-v1"></select>
+          <input id="bl-w1" type="range" min="0" max="100" step="5" value="65" style="margin-top:6px;" />
+        </div>
+        <div class="field">
+          <label>Voice Slot B · <span id="bl-w2-lbl" class="mono">35%</span></label>
+          <select id="bl-v2"></select>
+          <input id="bl-w2" type="range" min="0" max="100" step="5" value="35" style="margin-top:6px;" />
+        </div>
+        <div class="field">
+          <label>Voice Slot C (Optional) · <span id="bl-w3-lbl" class="mono">0%</span></label>
+          <select id="bl-v3"></select>
+          <input id="bl-w3" type="range" min="0" max="100" step="5" value="0" style="margin-top:6px;" />
+        </div>
+      </div>
+
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field" style="flex:1.5;">
+          <label>Live Normalized Blend Recipe</label>
+          <input id="bl-recipe" class="mono" readonly value="0.65*af_heart+0.35*af_bella" />
+        </div>
+        <div class="field">
+          <label>Preset Name</label>
+          <input id="bl-name" placeholder="e.g. ash, lyra, narrator" />
+        </div>
+        <div class="field" style="flex:1.3;">
+          <label>Notes (optional)</label>
+          <input id="bl-notes" placeholder="e.g. Warm expressive Haven companion" />
+        </div>
+      </div>
+
+      <div class="row" style="margin-bottom:12px;">
+        <button class="btn btn-primary" id="btn-bl-audition">▶ Audition Blend</button>
+        <button class="btn" id="btn-bl-use">↙ Use Recipe in Synth</button>
+        <button class="btn" id="btn-bl-save" style="border-color:var(--ok);color:var(--ok);">💾 Save Named Companion Voice</button>
+      </div>
+
+      <div id="bl-presets-list" class="muted">Loading saved companion presets...</div>
     </div>
 
     <div class="card">
@@ -513,7 +560,7 @@ function switchTab(name) {
   document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab').forEach(t => t.classList.toggle('active', t.id === 'tab-' + name));
   if (name === 'overview') refreshOverview();
-  if (name === 'synth') refreshCheckpoints();
+  if (name === 'synth') { refreshCheckpoints(); refreshVoicePresets(); }
 }
 document.querySelectorAll('.nav-btn').forEach(btn => {
   btn.addEventListener('click', () => switchTab(btn.dataset.tab));
@@ -531,6 +578,8 @@ function formatArchLabel(name) {
 }
 
 let neuralPackStatus = null;
+let savedVoicePresets = [];
+let availableKokoroVoices = [];
 
 function updateSynthModelHints() {
   const voc = document.getElementById('sy-voc')?.value || 'NeuralKokoro';
@@ -540,7 +589,7 @@ function updateSynthModelHints() {
     if (voc === 'NeuralKokoro') {
       if (neuralPackStatus?.Installed) {
         hint.className = 'badge b-ok';
-        hint.textContent = `✓ Kokoro-82M Human Neural Engine Ready (${(neuralPackStatus.Voices || []).length} voices)`;
+        hint.textContent = `✓ Kokoro-82M Human Neural Engine Ready (${(neuralPackStatus.Voices || []).length} voices · ${savedVoicePresets.length} presets)`;
       } else {
         hint.className = 'badge b-warn';
         hint.textContent = '⚠ Neural Pack not installed — click Install on Overview tab (using Klatt fallback)';
@@ -557,11 +606,137 @@ function updateSynthModelHints() {
     }
   }
   const dl = document.getElementById('sy-spk-list');
-  const voices = new Set(['ash', 'daniel', 'haven', 'default']);
+  const voices = new Set(['ash', 'daniel', 'ava', 'haven', 'default']);
+  savedVoicePresets.forEach(p => voices.add(p.Name));
   if (neuralPackStatus?.Voices) neuralPackStatus.Voices.forEach(v => voices.add(v));
   const match = discoveredCheckpoints.find(c => c.FilePath === ckptPath);
   if (match && Array.isArray(match.Speakers)) match.Speakers.forEach(s => voices.add(s));
   if (dl) dl.innerHTML = [...voices].map(s => `<option value="${escHtml(s)}"></option>`).join('');
+}
+
+function computeBlenderRecipe() {
+  const slots = [
+    { v: document.getElementById('bl-v1')?.value || '', w: parseInt(document.getElementById('bl-w1')?.value || '0', 10) },
+    { v: document.getElementById('bl-v2')?.value || '', w: parseInt(document.getElementById('bl-w2')?.value || '0', 10) },
+    { v: document.getElementById('bl-v3')?.value || '', w: parseInt(document.getElementById('bl-w3')?.value || '0', 10) }
+  ];
+  document.getElementById('bl-w1-lbl').textContent = slots[0].w + '%';
+  document.getElementById('bl-w2-lbl').textContent = slots[1].w + '%';
+  document.getElementById('bl-w3-lbl').textContent = slots[2].w + '%';
+
+  const active = slots.filter(s => s.v && s.w > 0);
+  const recipeEl = document.getElementById('bl-recipe');
+  if (!active.length) {
+    const fallback = slots[0].v || 'af_heart';
+    if (recipeEl) recipeEl.value = fallback;
+    return fallback;
+  }
+  if (active.length === 1) {
+    if (recipeEl) recipeEl.value = active[0].v;
+    return active[0].v;
+  }
+  const sum = active.reduce((a, b) => a + b.w, 0);
+  const recipe = active.map(s => `${(s.w / sum).toFixed(2)}*${s.v}`).join('+');
+  if (recipeEl) recipeEl.value = recipe;
+  return recipe;
+}
+
+function populateBlenderSelects(voices) {
+  const list = (voices && voices.length) ? voices : ['af_heart', 'af_bella', 'af_nova', 'af_sky', 'af_aoede', 'am_michael', 'am_adam', 'bf_emma', 'bm_george'];
+  const fill = (id, defVal, allowEmpty) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const prev = el.value;
+    let html = allowEmpty ? '<option value="">(none)</option>' : '';
+    html += list.map(v => `<option value="${escHtml(v)}">${escHtml(v)}</option>`).join('');
+    el.innerHTML = html;
+    if (prev && [...el.options].some(o => o.value === prev)) el.value = prev;
+    else if (defVal && [...el.options].some(o => o.value === defVal)) el.value = defVal;
+  };
+  fill('bl-v1', 'af_heart', false);
+  fill('bl-v2', 'af_bella', false);
+  fill('bl-v3', '', true);
+  computeBlenderRecipe();
+}
+
+function loadPresetIntoUi(preset) {
+  if (!preset) return;
+  document.getElementById('sy-spk').value = preset.Name;
+  document.getElementById('bl-name').value = preset.Name;
+  document.getElementById('bl-notes').value = preset.Notes || '';
+
+  const sp = Number(preset.Speed ?? 1.0);
+  const pt = Number(preset.PitchSemitones ?? 0);
+  const fm = Number(preset.FormantSemitones ?? 0);
+  document.getElementById('sy-speed').value = sp;
+  document.getElementById('sy-speed-lbl').textContent = sp.toFixed(2) + 'x';
+  document.getElementById('sy-pitch').value = pt;
+  document.getElementById('sy-pitch-lbl').textContent = (pt > 0 ? '+' : '') + pt + ' st';
+  document.getElementById('sy-formant').value = fm;
+  document.getElementById('sy-formant-lbl').textContent = (fm > 0 ? '+' : '') + fm.toFixed(1) + ' st';
+
+  const parts = String(preset.Recipe || 'af_heart').split('+').map(p => p.trim()).filter(Boolean);
+  const parsed = parts.slice(0, 3).map(p => {
+    const star = p.indexOf('*');
+    if (star > 0) return { w: parseFloat(p.slice(0, star)) || 1, v: p.slice(star + 1).trim() };
+    return { w: 1, v: p };
+  });
+  const totalW = parsed.reduce((a, b) => a + b.w, 0) || 1;
+  const setSlot = (vi, wi, idx) => {
+    const vEl = document.getElementById(vi), wEl = document.getElementById(wi);
+    if (parsed[idx]) {
+      if (vEl && [...vEl.options].some(o => o.value === parsed[idx].v)) vEl.value = parsed[idx].v;
+      if (wEl) wEl.value = Math.round((parsed[idx].w / totalW) * 100 / 5) * 5;
+    } else {
+      if (vi === 'bl-v3' && vEl) vEl.value = '';
+      if (wEl) wEl.value = 0;
+    }
+  };
+  setSlot('bl-v1', 'bl-w1', 0);
+  setSlot('bl-v2', 'bl-w2', 1);
+  setSlot('bl-v3', 'bl-w3', 2);
+  computeBlenderRecipe();
+}
+
+function renderVoicePresets() {
+  const bar = document.getElementById('sy-presets-bar');
+  if (bar) {
+    bar.innerHTML = savedVoicePresets.map(p =>
+      `<button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="load-preset" data-name="${escHtml(p.Name)}" title="${escHtml(p.Recipe)}">✨ ${escHtml(p.Name)}</button>`
+    ).join('') +
+    `<button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_heart">af_heart</button>` +
+    `<button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bf_emma">bf_emma (UK)</button>` +
+    `<button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bm_george">bm_george (UK)</button>`;
+  }
+
+  const listWrap = document.getElementById('bl-presets-list');
+  if (!listWrap) return;
+  if (!savedVoicePresets.length) {
+    listWrap.innerHTML = '<span class="muted">No saved companion voice presets yet. Mix a blend above and click Save!</span>';
+    return;
+  }
+  listWrap.innerHTML = `<table><thead><tr><th>Name</th><th>Blend Recipe</th><th>Defaults</th><th>Notes</th><th>Actions</th></tr></thead><tbody>` +
+    savedVoicePresets.map(p => `<tr>
+      <td><strong class="mono">${escHtml(p.Name)}</strong></td>
+      <td class="mono muted">${escHtml(p.Recipe)}</td>
+      <td class="mono">${Number(p.Speed ?? 1).toFixed(2)}x · P${p.PitchSemitones >= 0 ? '+' : ''}${p.PitchSemitones} · F${p.FormantSemitones >= 0 ? '+' : ''}${Number(p.FormantSemitones ?? 0).toFixed(1)}</td>
+      <td class="muted">${escHtml(p.Notes || '—')}</td>
+      <td>
+        <button class="btn" style="padding:3px 9px;font-size:0.74rem;" data-action="load-preset" data-name="${escHtml(p.Name)}">Load</button>
+        <button class="btn btn-danger" style="padding:3px 8px;font-size:0.74rem;" data-action="delete-preset" data-name="${escHtml(p.Name)}">×</button>
+      </td>
+    </tr>`).join('') + '</tbody></table>';
+}
+
+async function refreshVoicePresets() {
+  try {
+    const data = await apiJson('/api/voices/presets');
+    savedVoicePresets = data.presets || [];
+    availableKokoroVoices = data.kokoro_voices || [];
+    populateBlenderSelects(availableKokoroVoices);
+    renderVoicePresets();
+    updateSynthModelHints();
+  } catch {}
 }
 
 async function refreshNeuralStatus() {
@@ -1070,6 +1245,47 @@ document.getElementById('vc-formant').addEventListener('input', e => { const v =
 document.getElementById('vc-vib').addEventListener('input', e => { document.getElementById('vc-vib-lbl').textContent = Number(e.target.value).toFixed(2) + ' st'; });
 document.getElementById('vc-blend').addEventListener('input', e => { document.getElementById('vc-blend-lbl').textContent = Math.round(Number(e.target.value) * 100) + '%'; });
 
+  ['bl-v1', 'bl-v2', 'bl-v3'].forEach(id => document.getElementById(id)?.addEventListener('change', computeBlenderRecipe));
+  ['bl-w1', 'bl-w2', 'bl-w3'].forEach(id => document.getElementById(id)?.addEventListener('input', computeBlenderRecipe));
+
+  document.getElementById('btn-bl-use')?.addEventListener('click', () => {
+    const recipe = computeBlenderRecipe();
+    document.getElementById('sy-spk').value = recipe;
+    toast('Loaded blend recipe into Synth: ' + recipe);
+  });
+
+  document.getElementById('btn-bl-audition')?.addEventListener('click', () => {
+    const recipe = computeBlenderRecipe();
+    document.getElementById('sy-spk').value = recipe;
+    document.getElementById('btn-synth').click();
+  });
+
+  document.getElementById('btn-bl-save')?.addEventListener('click', async () => {
+    try {
+      const name = document.getElementById('bl-name').value.trim();
+      if (!name) { toast('Enter a preset name first (e.g. ash or lyra).'); return; }
+      const recipe = computeBlenderRecipe();
+      const body = {
+        name,
+        recipe,
+        speed: parseFloat(document.getElementById('sy-speed').value) || 1.0,
+        pitch_semitones: parseFloat(document.getElementById('sy-pitch').value) || 0,
+        formant_semitones: parseFloat(document.getElementById('sy-formant').value) || 0,
+        notes: document.getElementById('bl-notes').value.trim()
+      };
+      const data = await apiJson('/api/voices/presets', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      savedVoicePresets = data.presets || [];
+      renderVoicePresets();
+      updateSynthModelHints();
+      document.getElementById('sy-spk').value = data.preset.Name;
+      toast(`Saved companion voice preset '${data.preset.Name}'!`);
+    } catch (e) { toast('Save preset error: ' + e.message); }
+  });
+
 document.getElementById('btn-g2p-preview').addEventListener('click', async () => {
   try {
     const data = await apiJson('/api/g2p', {
@@ -1225,6 +1441,22 @@ document.addEventListener('click', async e => {
   } else if (act === 'voice-preset') {
     document.getElementById('sy-spk').value = btn.dataset.voice || 'ash';
     toast('Selected voice: ' + (btn.dataset.voice || 'ash'));
+  } else if (act === 'load-preset') {
+    const p = savedVoicePresets.find(x => x.Name === btn.dataset.name);
+    if (p) {
+      loadPresetIntoUi(p);
+      toast(`Loaded companion preset '${p.Name}' (${p.Recipe})`);
+    }
+  } else if (act === 'delete-preset') {
+    const nm = btn.dataset.name || '';
+    if (!nm) return;
+    try {
+      const data = await apiJson('/api/voices/presets/' + encodeURIComponent(nm), { method: 'DELETE' });
+      savedVoicePresets = data.presets || [];
+      renderVoicePresets();
+      updateSynthModelHints();
+      toast(`Deleted voice preset '${nm}'.`);
+    } catch (err) { toast('Delete error: ' + err.message); }
   }
 });
 
@@ -1255,6 +1487,7 @@ curl ${location.origin}/v1/audio/voices`;
 
 refreshOverview();
 loadBlueprints();
+refreshVoicePresets();
 </script>
 </body>
 </html>

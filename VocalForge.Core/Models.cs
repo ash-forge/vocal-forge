@@ -240,6 +240,15 @@ public sealed record VocalCheckpointTensorInfo(
     int[] Shape,
     long ByteLength);
 
+public sealed record CustomVoicePreset(
+    string Name,
+    string Recipe,
+    float Speed = 1.0f,
+    float PitchSemitones = 0.0f,
+    float FormantSemitones = 0.0f,
+    string Notes = "",
+    DateTime? UpdatedUtc = null);
+
 public sealed record VocalCheckpointInfo(
     string FilePath,
     string Format,
