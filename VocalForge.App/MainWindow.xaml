@@ -905,6 +905,8 @@
                                     </StackPanel>
                                 </Grid>
 
+                                <WrapPanel x:Name="SynthQuickPresetsPanel" Margin="0,0,0,10" />
+
                                 <Grid Margin="0,0,0,12">
                                     <Grid.ColumnDefinitions>
                                         <ColumnDefinition Width="*" />

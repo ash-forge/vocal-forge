@@ -11,8 +11,10 @@ public partial class App : Application
     {
         DispatcherUnhandledException += (_, e) =>
         {
+            Exception root = e.Exception;
+            while (root.InnerException != null) root = root.InnerException;
             MessageBox.Show(
-                $"Vocal Forge caught an unexpected error:\n\n{e.Exception.Message}",
+                $"Vocal Forge caught an unexpected error:\n\n{root.Message}",
                 "Vocal Forge Studio",
                 MessageBoxButton.OK,
                 MessageBoxImage.Warning);

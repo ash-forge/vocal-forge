@@ -139,7 +139,7 @@ public partial class MainWindow : Window
         string simd = ScalarMath.IsHardwareAccelerated ? $"SIMD {ScalarMath.SimdWidth}x f32" : "Scalar";
         RuntimeSubtitle.Text = $".NET {Environment.Version}\n{Environment.ProcessorCount} CPU Threads · {simd}\n{CleanRoomG2p.Inventory.Length} ARPAbet Phones · 24 kHz";
 
-        SelectNav("audio");
+        SelectNav("synth");
         RenderMicPrompt();
         BuildBlueprintCards();
         StartEmbeddedServer();
@@ -1276,12 +1276,76 @@ public partial class MainWindow : Window
                 }
                 SavedPresetsCombo.SelectedIndex = idx;
             }
+            RenderQuickPresetChips();
         }
         finally
         {
             _suppressBlendEvents = false;
         }
         ComputeWpfBlendRecipe();
+    }
+
+    private void RenderQuickPresetChips()
+    {
+        if (SynthQuickPresetsPanel == null) return;
+        SynthQuickPresetsPanel.Children.Clear();
+        SynthQuickPresetsPanel.Children.Add(new TextBlock
+        {
+            Text = "Saved Companion Voices:",
+            Foreground = new SolidColorBrush(Color.FromRgb(148, 163, 184)),
+            FontSize = 11.5,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 4)
+        });
+        foreach (var preset in _savedPresets)
+        {
+            var p = preset;
+            var btn = new Button
+            {
+                Content = $"✨ {p.Name}",
+                ToolTip = $"{p.Recipe} ({p.Notes})",
+                Padding = new Thickness(9, 4, 9, 4),
+                FontSize = 11.5,
+                Margin = new Thickness(0, 0, 6, 4)
+            };
+            btn.Click += (_, _) => ApplyPresetToWpfUi(p);
+            SynthQuickPresetsPanel.Children.Add(btn);
+        }
+    }
+
+    private void ApplyPresetToWpfUi(CustomVoicePreset preset)
+    {
+        _suppressBlendEvents = true;
+        try
+        {
+            SynthSpeakerBox.Text = preset.Name;
+            BlendPresetNameBox.Text = preset.Name;
+            BlendPresetNotesBox.Text = preset.Notes;
+            SynthSpeedSlider.Value = Math.Clamp(preset.Speed, 0.5, 2.0);
+            SynthPitchSlider.Value = Math.Clamp(preset.PitchSemitones, -12, 12);
+            SynthFormantSlider.Value = Math.Clamp(preset.FormantSemitones, -6, 6);
+
+            var parts = preset.Recipe.Split('+', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var parsed = new List<(string Voice, float Weight)>();
+            foreach (string part in parts.Take(3))
+            {
+                int star = part.IndexOf('*');
+                if (star > 0 && float.TryParse(part[..star].Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out float w))
+                    parsed.Add((part[(star + 1)..].Trim(), MathF.Max(0.05f, w)));
+                else
+                    parsed.Add((part.Trim(), 1f));
+            }
+            float sum = MathF.Max(0.01f, parsed.Sum(x => x.Weight));
+            SetSlot(BlendVoiceACombo, BlendWeightASlider, parsed.Count > 0 ? parsed[0].Voice : "af_heart", parsed.Count > 0 ? parsed[0].Weight / sum * 100f : 100f);
+            SetSlot(BlendVoiceBCombo, BlendWeightBSlider, parsed.Count > 1 ? parsed[1].Voice : "af_bella", parsed.Count > 1 ? parsed[1].Weight / sum * 100f : 0f);
+            SetSlot(BlendVoiceCCombo, BlendWeightCSlider, parsed.Count > 2 ? parsed[2].Voice : "", parsed.Count > 2 ? parsed[2].Weight / sum * 100f : 0f);
+        }
+        finally
+        {
+            _suppressBlendEvents = false;
+        }
+        ComputeWpfBlendRecipe();
+        SynthLogBox.Text = $"Loaded companion preset '{preset.Name}': {preset.Recipe}";
     }
 
     private static void PopulateVoiceCombo(ComboBox combo, IReadOnlyList<string> voices, string defaultVoice, bool includeNone)
@@ -1307,7 +1371,9 @@ public partial class MainWindow : Window
 
     private string ComputeWpfBlendRecipe()
     {
-        if (BlendVoiceACombo == null || BlendWeightASlider == null) return "af_heart";
+        if (BlendVoiceACombo == null || BlendVoiceBCombo == null || BlendVoiceCCombo == null ||
+            BlendWeightASlider == null || BlendWeightBSlider == null || BlendWeightCSlider == null)
+            return "af_heart";
         string vA = (BlendVoiceACombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         string vB = (BlendVoiceBCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
         string vC = (BlendVoiceCCombo.SelectedItem as ComboBoxItem)?.Tag as string ?? "";

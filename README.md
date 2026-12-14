@@ -10,8 +10,8 @@ Sibling sovereign Forge pillar alongside `model-studio-ide` (LLMs), `diffusion-f
 
 ## Highlights (`v0.3.0`)
 
-- **Zero-NuGet, Zero-Python Studio Human Neural TTS (`NativeOnnxRuntime`, `NeuralKokoroEngine`)**: Loads official `onnxruntime.dll` directly via `.NET 10` C-ABI `NativeLibrary.Load` + `OrtGetApiBase()` function pointers and runs Apache-2.0 **Kokoro-82M INT8** natively on CPU at ~5–10x real-time across **54 studio human voices** (`af_heart`, `af_bella`, `am_michael`, `bf_emma`, etc.) with real-time **convex voice blending** (`0.65*af_heart+0.35*af_bella`), pure C# ARPAbet→Misaki IPA phonemization (zero `espeak-ng`), and an offline zero-download **Klatt Articulatory Formant (`CleanRoomFormantSynth`)** fallback.
-- **Native Binary RIFF/WAVE Codec & Broadcast Mastering (`NativeWavCodec`, `VocalDspProfiler`)**: Parses PCM 8/16/24/32-bit and IEEE float32 WAV chunks (including `JUNK` and `WAVE_FORMAT_EXTENSIBLE`), applies Blackman-windowed sinc anti-aliasing downsampling to `24 kHz`, 70 Hz 2nd-order Butterworth high-pass rumble filtering, smooth `tanh` soft-limiting, and 8 ms edge de-click fades.
+- **Zero-NuGet, Zero-Python Studio Human Neural TTS (`NativeOnnxRuntime`, `NeuralKokoroEngine`)**: Loads official `onnxruntime.dll` directly via `.NET 10` C-ABI `NativeLibrary.Load` + `OrtGetApiBase()` function pointers and runs Apache-2.0 **Kokoro-82M INT8** natively on CPU at ~5–10x real-time across **54 studio human voices** (`af_heart`, `af_bella`, `am_fenrir`, `am_eric`, `am_michael`, `bf_emma`, etc.) with real-time **3-slot Visual Voice Blending** (`0.65*af_heart+0.35*af_bella`), persistent **Companion Voice Presets** (`custom_voices.json` — `ash`, `ava`, `daniel`, `haven` + unlimited custom voices), **Acoustic Reference Voice Matching** (80-bin mel + pitch-register scoring from any `.wav`/`.m4a`/`.mp3` sample), pure C# ARPAbet→Misaki IPA phonemization (zero `espeak-ng`), and an offline zero-download **Klatt Articulatory Formant (`CleanRoomFormantSynth`)** fallback.
+- **Universal Audio Import, Musical Vocal Range Profiler & Broadcast Mastering (`NativeWavCodec`, `VocalDspProfiler`)**: Parses PCM 8/16/24/32-bit and IEEE float32 WAV chunks natively (and auto-decodes `.m4a`, `.mp3`, `.flac`, `.ogg`, `.opus`, `.aac`, `.webm` via local `ffmpeg`), runs a parallel 25 ms YIN CMND **Musical Vocal Range Profiler** (lowest/highest sustained notes, P5–P95 tessitura, octave span, and voice classification), applies Blackman-windowed sinc anti-aliasing downsampling to `24 kHz`, 70 Hz 2nd-order Butterworth high-pass rumble filtering, smooth `tanh` soft-limiting, and 8 ms edge de-click fades.
 - **SIMD Spectral DSP, Formant-Shifted HNM Vocoder & Voice Conversion**: `Vector<float>` SIMD `Dot`/`Axpy`/`Rms`, cached 80-bin Slaney log-mel filterbank, sub-sample parabolic autocorrelation $F_0$ pitch & energy extraction, **Fast Griffin-Lim** (momentum `0.99`), **Harmonic-Plus-Noise (HNM) Vocoder** with independent pitch shift (`-12..+12 st`), **vocal-tract formant shifting (`-6..+6 st` without chipmunking)**, sinusoidal vibrato, **Musical Melody Score Singing** (`C4:0.4 E4:0.4 G4:0.8` with portamento), and **Voice-to-Voice Conversion + Reference Timbre Transfer**.
 - **Built-In 24 kHz Mic Capture Studio (Web & Native Windows WinMM)**: Guided phonetically balanced recording prompts with live VU meters in both the Headless Web Studio (zero-dep Web Audio PCM16) and the native WPF Desktop Studio (pure `winmm.dll` P/Invoke), saving mastered 24 kHz `.wav` + `.txt` pairs straight into Dataset Foundry.
 - **Clean-Room G2P, Text Normalizer & Multi-Speaker VAD Dataset Foundry**: Normalizes numbers, years, decimals, percentages, units (`24kHz`), contractions, and acronyms into 49 ARPAbet + prosody tokens; VAD-slices recordings, auto-tags speakers from subfolders (`raw/<speaker>/*.wav`), deduplicates via SHA-256, supports Whisper / `haven-server-cs` ASR hooks, and packs POSIX `ustar` `.tar` + `manifest.jsonl` shards.
@@ -56,20 +56,29 @@ dotnet run -c Release --no-build -- convert ./input.wav ./converted.wav --pitch 
 dotnet run -c Release --no-build -- serve --open
 ```
 
-### OpenAI-Compatible TTS (`haven-server-cs` Plug-In Ready)
+### OpenAI-Compatible TTS (`haven-server-cs` Native Auto-Discovery)
+
+Running `VocalForge.exe` (Desktop Studio) or `vocal-forge serve` binds `http://127.0.0.1:18940` and is **automatically discovered by `haven-server-cs`** (`Voice:VocalForgeUrl`), unlocking the live companion voice picker in Haven chat and `/v1/audio/speech`:
 
 ```bash
 curl -X POST http://127.0.0.1:18940/v1/audio/speech \
   -H "Content-Type: application/json" \
   -d '{"model":"vocal-forge-default","voice":"ash","input":"Hello from Vocal Forge!","speed":1.0,"pitch_semitones":0,"formant_semitones":0,"response_format":"wav"}' \
   --output speech.wav
+
+# List saved companion presets + all 54 Kokoro voices
+curl http://127.0.0.1:18940/v1/audio/voices
 ```
 
-### Windows Self-Contained Publish (`win-x64` & `linux-x64`)
+### Windows & Linux Self-Contained Publish / Installers
 
 ```powershell
+# Build & publish clean single-file Windows (WPF Desktop GUI + CLI) & Linux (CLI) zips + SHA256SUMS.txt
 dotnet build VocalForge.slnx -c Release
 .\publish.ps1
+
+# Generate 3-license agreement for Inno Setup Windows Desktop Installer (installer\VocalForge.iss)
+pwsh -File installer\build-installer-license.ps1
 ```
 
 ## License
