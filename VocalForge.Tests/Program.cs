@@ -33,6 +33,7 @@ public static class TestRunner
             RunTest("CheckpointInspectorVfCkptAndSafeTensors", () => TestCheckpointInspector(tempRoot));
             RunTest("BroadcastMasteringMelodyParserAndVoiceConversion", () => TestMasteringMelodyAndVoiceConversion(tempRoot));
             RunTest("CleanRoomFormantArticulationAndPhonemeDistinction", TestCleanRoomFormantArticulation);
+            RunTest("NeuralKokoroIpaTokenizationAndOnnxInference", TestNeuralKokoroEngine);
             RunTest("SyntheticDemoCorpusAndReferenceTimbreSynth", () => TestSyntheticDemoCorpusAndReferenceSynth(tempRoot));
             RunTest("VocalBlueprintPresetsProjectAndKernelEmit", () => TestBlueprintAndKernel(tempRoot));
             RunTest("EmbeddedApiServerStudioEndpointsAndUploadAudit", () => TestApiServerStudioAsync(tempRoot).GetAwaiter().GetResult());
@@ -530,6 +531,22 @@ public static class TestRunner
             $"Unexpected sentence prosody: F0={sentProf.MedianF0Hz:F1}Hz voiced={sentProf.VoicedRatio:P0}");
     }
 
+    private static void TestNeuralKokoroEngine()
+    {
+        var (ipa, tokens) = NeuralKokoroEngine.EncodeTextToKokoroTokens("Hello Daniel, Haven Vocal Forge is online at 24kHz!");
+        Assert(!string.IsNullOrWhiteSpace(ipa) && tokens.Length > 20 && tokens[0] == 0 && tokens[^1] == 0,
+            $"Kokoro IPA encoding invalid: '{ipa}' ({tokens.Length} tokens)");
+        Assert(tokens.All(t => t >= 0 && t < 178), "Kokoro token ID out of vocab range [0..177]");
+
+        if (NeuralKokoroEngine.IsInstalled)
+        {
+            var (audioAsh, melAsh, _, _) = NeuralKokoroEngine.Synthesize("Hello Daniel, welcome to Vocal Forge!", new VocalSynthOptions { SpeakerId = "ash", Speed = 1.0f });
+            var profAsh = VocalDspProfiler.Analyze(new WavAudioData(24000, 1, 16, 1, audioAsh));
+            Assert(audioAsh.Length > 20000 && melAsh.Length > 60 && profAsh.ClippedSamples == 0 && profAsh.EstimatedSnrDb > 12f,
+                $"Kokoro live synthesis check failed: len={audioAsh.Length} snr={profAsh.EstimatedSnrDb:F1}dB");
+        }
+    }
+
     private static void TestSyntheticDemoCorpusAndReferenceSynth(string tempRoot)
     {
         string demoRaw = Path.Combine(tempRoot, "demo_raw");
@@ -545,6 +562,7 @@ public static class TestRunner
             new VocalSynthOptions
             {
                 SpeakerId = "ash",
+                Vocoder = VocoderMode.HarmonicPlusNoise,
                 MelodyScore = "C4:0.4 E4:0.4 G4:0.6 C5:0.8",
                 FormantShiftSemitones = 1.5f,
                 CfgScale = 1.8f,

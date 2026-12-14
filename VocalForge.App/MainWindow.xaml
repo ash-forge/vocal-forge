@@ -890,15 +890,16 @@
                                         </DockPanel>
                                     </StackPanel>
                                     <StackPanel Grid.Column="2">
-                                        <TextBlock Text="Speaker Voice" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
-                                        <TextBox x:Name="SynthSpeakerBox" Text="default" />
+                                        <TextBlock Text="Speaker Voice or Blend" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
+                                        <TextBox x:Name="SynthSpeakerBox" Text="ash" />
                                     </StackPanel>
                                     <StackPanel Grid.Column="4">
                                         <TextBlock Text="Synthesis Engine / Vocoder" Foreground="{StaticResource BrushMuted}" FontSize="11.5" Margin="0,0,0,4" />
                                         <ComboBox x:Name="SynthVocoderCombo" SelectedIndex="0">
-                                            <ComboBoxItem Content="Articulatory Speech + Speaker Timbre (Default)" Tag="ArticulatoryHybrid" />
-                                            <ComboBoxItem Content="Neural Flow → Harmonic-Plus-Noise" Tag="HarmonicPlusNoise" />
-                                            <ComboBoxItem Content="Neural Flow → Fast Griffin-Lim" Tag="FastGriffinLim" />
+                                            <ComboBoxItem Content="Studio Neural Human Voice (Kokoro-82M ONNX)" Tag="NeuralKokoro" />
+                                            <ComboBoxItem Content="Offline Klatt Formant (Retro Fallback)" Tag="ArticulatoryHybrid" />
+                                            <ComboBoxItem Content="Custom .vfckpt → Harmonic-Plus-Noise" Tag="HarmonicPlusNoise" />
+                                            <ComboBoxItem Content="Custom .vfckpt → Fast Griffin-Lim" Tag="FastGriffinLim" />
                                         </ComboBox>
                                     </StackPanel>
                                 </Grid>
@@ -968,9 +969,10 @@
                                 <WrapPanel Margin="0,0,0,12">
                                     <Button x:Name="BtnSynthPlay" Style="{StaticResource PrimaryButton}" Content="▶ Synthesize &amp; Play WAV" Margin="0,0,8,6" Click="OnSynthPlayClick" />
                                     <Button x:Name="BtnSynthSave" Content="💾 Save WAV As..." IsEnabled="False" Margin="0,0,8,6" Click="OnSynthSaveAsClick" />
+                                    <Button x:Name="BtnInstallNeural" Content="⬇ Install Neural Pack" Margin="0,0,8,6" Click="OnInstallNeuralClick" Visibility="Collapsed" />
                                     <Button Content="🔍 Inspect Checkpoint" Margin="0,0,8,6" Click="OnInspectCkptClick" />
-                                    <Border x:Name="SynthDemoBadge" Background="#33250A" BorderBrush="#785212" BorderThickness="1" CornerRadius="10" Padding="9,4" VerticalAlignment="Center" Margin="0,0,0,6">
-                                        <TextBlock Text="⚠ Demo random weights — select a trained .vfckpt for real voice timbre" FontSize="11" Foreground="#FBBF24" />
+                                    <Border x:Name="SynthDemoBadge" Background="#103A2E" BorderBrush="#10B981" BorderThickness="1" CornerRadius="10" Padding="9,4" VerticalAlignment="Center" Margin="0,0,0,6">
+                                        <TextBlock x:Name="SynthEngineBadgeText" Text="✓ Studio Neural Human Voice (Kokoro-82M ONNX)" FontSize="11" Foreground="#34D399" />
                                     </Border>
                                 </WrapPanel>
 

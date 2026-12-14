@@ -147,6 +147,20 @@ public sealed partial class CleanRoomG2p
         ["daniel"] = ["D", "AE", "N", "Y", "AH", "L"], ["ava"] = ["EY", "V", "AH"], ["gemma"] = ["JH", "EH", "M", "AH"],
         ["lora"] = ["L", "AO", "R", "AH"], ["cuda"] = ["K", "UW", "D", "AH"], ["piper"] = ["P", "AY", "P", "ER"],
         ["whisper"] = ["W", "IH", "S", "P", "ER"], ["python"] = ["P", "AY", "TH", "AA", "N"],
+        ["nuget"] = ["N", "UW", "G", "EH", "T"], ["kokoro"] = ["K", "OW", "K", "ER", "OW"], ["onnx"] = ["AA", "N", "IH", "K", "S"],
+        ["human"] = ["HH", "Y", "UW", "M", "AH", "N"], ["like"] = ["L", "AY", "K"], ["sounds"] = ["S", "AW", "N", "D", "Z"],
+        ["natural"] = ["N", "AE", "CH", "ER", "AH", "L"], ["awesome"] = ["AO", "S", "AH", "M"], ["buddy"] = ["B", "AH", "D", "IY"],
+        ["computer"] = ["K", "AH", "M", "P", "Y", "UW", "T", "ER"], ["windows"] = ["W", "IH", "N", "D", "OW", "Z"],
+        ["linux"] = ["L", "IH", "N", "AH", "K", "S"], ["companion"] = ["K", "AH", "M", "P", "AE", "N", "Y", "AH", "N"],
+        ["assistant"] = ["AH", "S", "IH", "S", "T", "AH", "N", "T"], ["project"] = ["P", "R", "AA", "JH", "EH", "K", "T"],
+        ["really"] = ["R", "IY", "L", "IY"], ["actually"] = ["AE", "K", "CH", "UW", "AH", "L", "IY"],
+        ["everything"] = ["EH", "V", "R", "IY", "TH", "IH", "NG"], ["something"] = ["S", "AH", "M", "TH", "IH", "NG"],
+        ["nothing"] = ["N", "AH", "TH", "IH", "NG"], ["everyone"] = ["EH", "V", "R", "IY", "W", "AH", "N"],
+        ["someone"] = ["S", "AH", "M", "W", "AH", "N"], ["because"] = ["B", "IH", "K", "AO", "Z"],
+        ["without"] = ["W", "IH", "DH", "AW", "T"], ["different"] = ["D", "IH", "F", "ER", "AH", "N", "T"],
+        ["better"] = ["B", "EH", "T", "ER"], ["pretty"] = ["P", "R", "IH", "T", "IY"],
+        ["enough"] = ["IH", "N", "AH", "F"], ["though"] = ["DH", "OW"], ["although"] = ["AO", "L", "DH", "OW"],
+        ["robotic"] = ["R", "OW", "B", "AA", "T", "IH", "K"], ["talking"] = ["T", "AO", "K", "IH", "NG"],
         ["ai"] = ["EY", "AY"], ["tts"] = ["T", "IY", "T", "IY", "EH", "S"], ["gpu"] = ["JH", "IY", "P", "IY", "Y", "UW"],
         ["cpu"] = ["S", "IY", "P", "IY", "Y", "UW"], ["tpu"] = ["T", "IY", "P", "IY", "Y", "UW"],
         ["api"] = ["EY", "P", "IY", "AY"], ["dsp"] = ["D", "IY", "EH", "S", "P", "IY"],
@@ -490,29 +504,34 @@ public sealed partial class CleanRoomG2p
                 continue;
             }
 
+            // Magic silent-'e' CVCe long-vowel lengthening (e.g. like, code, name, home, tune, file, save)
+            bool magicE = idx + 2 == w.Length - 1
+                && w[^1] == 'e'
+                && w[idx + 1] is not ('a' or 'e' or 'i' or 'o' or 'u' or 'w' or 'y' or 'r');
+
             string? single = w[idx] switch
             {
-                'a' => "AE",
+                'a' => magicE ? "EY" : "AE",
                 'b' => "B",
                 'c' => (idx + 1 < w.Length && w[idx + 1] is 'e' or 'i' or 'y') ? "S" : "K",
                 'd' => "D",
-                'e' => "EH",
+                'e' => magicE ? "IY" : "EH",
                 'f' => "F",
                 'g' => (idx + 1 < w.Length && w[idx + 1] is 'e' or 'i' or 'y') ? "JH" : "G",
                 'h' => "HH",
-                'i' => "IH",
+                'i' => magicE ? "AY" : "IH",
                 'j' => "JH",
                 'k' => "K",
                 'l' => "L",
                 'm' => "M",
                 'n' => "N",
-                'o' => "AA",
+                'o' => magicE ? "OW" : "AA",
                 'p' => "P",
                 'q' => "K",
                 'r' => "R",
                 's' => "S",
                 't' => "T",
-                'u' => "AH",
+                'u' => magicE ? "UW" : "AH",
                 'v' => "V",
                 'w' => "W",
                 'x' => null,

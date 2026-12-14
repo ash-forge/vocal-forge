@@ -212,7 +212,9 @@
       <div class="row" style="justify-content:space-between;margin-bottom:10px;">
         <h2 style="margin:0;">Active &amp; Recent Studio Jobs</h2>
         <div class="row">
-          <button class="btn btn-ok" id="btn-overview-demo-train">⚡ Quick Demo Train (2-Speaker VFMEL003)</button>
+          <span id="ov-neural-badge" class="badge b-info">Checking Neural Voice Engine...</span>
+          <button class="btn btn-primary" id="btn-install-neural" style="display:none;">⬇ Install Human Neural Voice Pack (~125 MB)</button>
+          <button class="btn" id="btn-overview-demo-train" title="Fast 37k CPU MLP pipeline smoke test (dataset -> manifest -> checkpoint)">🧪 Pipeline Smoke Train</button>
           <button class="btn" id="btn-refresh-overview">↻ Refresh</button>
         </div>
       </div>
@@ -344,7 +346,7 @@
         <div class="field" style="margin-bottom:12px;"><label>Resume from .vfckpt (optional)</label><input id="tr-resume" placeholder="Leave blank for fresh weights" /></div>
         <div class="row">
           <button class="btn btn-primary" id="btn-train">⚡ Train Natively on CPU (SIMD)</button>
-          <button class="btn btn-ok" id="btn-demo-train">🧪 Quick Demo Train</button>
+          <button class="btn" id="btn-demo-train" title="Fast 37k CPU pipeline smoke test">🧪 Pipeline Smoke Train</button>
           <button class="btn" id="btn-emit-kernel">🐍 Emit CUDA / TPU Kernel (Haven Voice)</button>
         </div>
         <div id="tr-status" class="muted" style="margin-top:10px;">Idle.</div>
@@ -373,15 +375,27 @@
         <textarea id="sy-text">Hello Daniel, Haven Vocal Forge is online at 24kHz!</textarea>
       </div>
       <div class="row" style="margin-bottom:12px;">
-        <div class="field"><label>Checkpoint (.vfckpt)</label><select id="sy-ckpt"><option value="">Auto / Default Model</option></select></div>
-        <div class="field"><label>Speaker Voice</label><input id="sy-spk" value="default" list="sy-spk-list" /><datalist id="sy-spk-list"><option value="default"></option></datalist></div>
+        <div class="field"><label>Checkpoint (.vfckpt — for custom neural flow)</label><select id="sy-ckpt"><option value="">Auto / Studio Default</option></select></div>
+        <div class="field"><label>Speaker Voice or Blend (e.g. <code>0.6*af_heart+0.4*af_bella</code>)</label><input id="sy-spk" value="ash" list="sy-spk-list" /><datalist id="sy-spk-list"><option value="ash"></option><option value="daniel"></option><option value="af_heart"></option><option value="af_bella"></option><option value="af_nova"></option><option value="am_michael"></option><option value="am_adam"></option><option value="bf_emma"></option></datalist></div>
         <div class="field"><label>Synthesis Engine / Vocoder</label>
           <select id="sy-voc">
-            <option value="ArticulatoryHybrid">Articulatory Speech + Speaker Timbre (Intelligible CPU Default)</option>
-            <option value="HarmonicPlusNoise">Neural Flow ODE → Harmonic-Plus-Noise Vocoder</option>
-            <option value="FastGriffinLim">Neural Flow ODE → Fast Griffin-Lim Vocoder</option>
+            <option value="NeuralKokoro">Studio Neural Human Voice (Kokoro-82M ONNX · 54 Voices + Blends)</option>
+            <option value="ArticulatoryHybrid">Offline Klatt Formant (Zero-Download Retro Fallback)</option>
+            <option value="HarmonicPlusNoise">Custom Trained .vfckpt → Harmonic-Plus-Noise Vocoder</option>
+            <option value="FastGriffinLim">Custom Trained .vfckpt → Fast Griffin-Lim Vocoder</option>
           </select>
         </div>
+      </div>
+      <div class="row" style="margin-bottom:12px;">
+        <span class="muted">Quick Human Voices:</span>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="ash">✨ Ash (Blend)</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="daniel">🎙️ Daniel (am_michael)</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_heart">af_heart</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_bella">af_bella</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="af_nova">af_nova</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="am_adam">am_adam</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bf_emma">bf_emma (UK)</button>
+        <button class="btn" style="padding:4px 10px;font-size:0.76rem;" data-action="voice-preset" data-voice="bm_george">bm_george (UK)</button>
       </div>
       <div class="row" style="margin-bottom:12px;">
         <div class="field"><label>Speed: <span id="sy-speed-lbl">1.00x</span></label><input id="sy-speed" type="range" min="0.5" max="2.0" step="0.05" value="1.0" /></div>
@@ -410,7 +424,7 @@
         <button class="btn btn-primary" id="btn-synth">▶ Synthesize Audio</button>
         <button class="btn" id="btn-g2p-preview">🔤 Preview G2P Phonemes</button>
         <a id="sy-dl" class="btn" style="display:none;" download="vocal_forge_synth.wav">⬇ Download WAV</a>
-        <span id="sy-demo-hint" class="badge b-warn" style="margin-left:auto;">⚠ Demo random weights — run Quick Demo Train or select a .vfckpt</span>
+        <span id="sy-demo-hint" class="badge b-ok" style="margin-left:auto;">✓ Studio Neural Human Engine Ready</span>
       </div>
       <audio id="sy-player" controls style="display:none;"></audio>
       <div style="margin-top:14px;">
@@ -516,17 +530,58 @@ function formatArchLabel(name) {
     .replace(/\bLora\b/i, 'LoRA');
 }
 
+let neuralPackStatus = null;
+
 function updateSynthModelHints() {
+  const voc = document.getElementById('sy-voc')?.value || 'NeuralKokoro';
   const ckptPath = document.getElementById('sy-ckpt').value;
   const hint = document.getElementById('sy-demo-hint');
-  if (hint) hint.style.display = ckptPath ? 'none' : 'inline-block';
-  const dl = document.getElementById('sy-spk-list');
-  const match = discoveredCheckpoints.find(c => c.FilePath === ckptPath);
-  const speakers = (match && Array.isArray(match.Speakers) && match.Speakers.length) ? match.Speakers : ['default'];
-  if (dl) dl.innerHTML = speakers.map(s => `<option value="${escHtml(s)}"></option>`).join('');
-  if (match && speakers.length && document.getElementById('sy-spk').value === 'default' && !speakers.includes('default')) {
-    document.getElementById('sy-spk').value = speakers[0];
+  if (hint) {
+    if (voc === 'NeuralKokoro') {
+      if (neuralPackStatus?.Installed) {
+        hint.className = 'badge b-ok';
+        hint.textContent = `✓ Kokoro-82M Human Neural Engine Ready (${(neuralPackStatus.Voices || []).length} voices)`;
+      } else {
+        hint.className = 'badge b-warn';
+        hint.textContent = '⚠ Neural Pack not installed — click Install on Overview tab (using Klatt fallback)';
+      }
+      hint.style.display = 'inline-block';
+    } else if (voc === 'ArticulatoryHybrid') {
+      hint.className = 'badge b-info';
+      hint.textContent = 'Offline Klatt Formant Synthesizer (Zero-Download Retro Speech)';
+      hint.style.display = 'inline-block';
+    } else {
+      hint.className = 'badge b-warn';
+      hint.textContent = ckptPath ? 'Custom .vfckpt Neural Flow ODE' : '⚠ Select a trained .vfckpt for Neural Flow ODE';
+      hint.style.display = 'inline-block';
+    }
   }
+  const dl = document.getElementById('sy-spk-list');
+  const voices = new Set(['ash', 'daniel', 'haven', 'default']);
+  if (neuralPackStatus?.Voices) neuralPackStatus.Voices.forEach(v => voices.add(v));
+  const match = discoveredCheckpoints.find(c => c.FilePath === ckptPath);
+  if (match && Array.isArray(match.Speakers)) match.Speakers.forEach(s => voices.add(s));
+  if (dl) dl.innerHTML = [...voices].map(s => `<option value="${escHtml(s)}"></option>`).join('');
+}
+
+async function refreshNeuralStatus() {
+  try {
+    neuralPackStatus = await apiJson('/api/neural/status');
+    const b = document.getElementById('ov-neural-badge');
+    const btn = document.getElementById('btn-install-neural');
+    if (b) {
+      if (neuralPackStatus.Installed) {
+        b.className = 'badge b-ok';
+        b.textContent = `✓ Neural Human TTS Ready (${(neuralPackStatus.Voices || []).length} voices)`;
+        if (btn) btn.style.display = 'none';
+      } else {
+        b.className = 'badge b-warn';
+        b.textContent = 'Neural Voice Pack not installed';
+        if (btn) btn.style.display = 'inline-flex';
+      }
+    }
+    updateSynthModelHints();
+  } catch {}
 }
 
 async function refreshOverview() {
@@ -537,9 +592,18 @@ async function refreshOverview() {
     document.getElementById('st-g2p').textContent = (doc.g2p_tokens || 49) + ' phones';
     document.getElementById('st-ckpts').textContent = String(doc.checkpoints_found ?? 0);
   } catch (e) { toast('Doctor failed: ' + e.message); }
+  await refreshNeuralStatus();
   await refreshJobs();
   await refreshCheckpoints();
 }
+
+document.getElementById('btn-install-neural')?.addEventListener('click', async () => {
+  try {
+    const data = await apiJson('/api/neural/install', { method: 'POST' });
+    toast('Downloading Kokoro-82M Neural Voice Pack (~125 MB)...');
+    ensureJobPolling();
+  } catch (e) { toast('Install error: ' + e.message); }
+});
 
 async function refreshJobs() {
   try {
@@ -994,6 +1058,7 @@ document.getElementById('btn-emit-kernel').addEventListener('click', async () =>
 
 // ───────────────────── SYNTH, SINGING & VOICE CONVERT ─────────────────────
 document.getElementById('sy-ckpt').addEventListener('change', updateSynthModelHints);
+document.getElementById('sy-voc').addEventListener('change', updateSynthModelHints);
 document.getElementById('sy-speed').addEventListener('input', e => { document.getElementById('sy-speed-lbl').textContent = Number(e.target.value).toFixed(2) + 'x'; });
 document.getElementById('sy-pitch').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('sy-pitch-lbl').textContent = (v > 0 ? '+' : '') + v + ' st'; });
 document.getElementById('sy-formant').addEventListener('input', e => { const v = Number(e.target.value); document.getElementById('sy-formant-lbl').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' st'; });
@@ -1157,6 +1222,9 @@ document.addEventListener('click', async e => {
     toast('Selected blueprint: ' + formatArchLabel(selectedBlueprintArch));
   } else if (act === 'melody-preset') {
     document.getElementById('sy-melody').value = btn.dataset.notes || '';
+  } else if (act === 'voice-preset') {
+    document.getElementById('sy-spk').value = btn.dataset.voice || 'ash';
+    toast('Selected voice: ' + (btn.dataset.voice || 'ash'));
   }
 });
 

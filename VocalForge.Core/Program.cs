@@ -33,6 +33,7 @@ public static class Program
                 "curate" or "slice" => RunCurate(rest),
                 "train-cpu" or "train" => RunTrainCpu(rest),
                 "demo-train" => RunDemoTrain(rest),
+                "install-neural" => RunInstallNeural(),
                 "synth" or "speak" => RunSynth(rest),
                 "convert" or "vc" => RunConvert(rest),
                 "haven-check" => RunHavenCheck(rest),
@@ -96,6 +97,8 @@ Commands:
         Console.WriteLine($"Default Preset ({est.ArchitectureName}): {est.TotalParameters:N0} params | BF16={est.WeightsBf16Mb:F1} MB | Target={est.RecommendedTargetHardware}");
         Console.WriteLine($"Clean-Room G2P Inventory: {CleanRoomG2p.Inventory.Length} tokens | Mel={cfg.MelBins} bins @ {cfg.SampleRate} Hz");
         var ckpts = VocalCheckpointInspector.DiscoverCheckpoints(Directory.GetCurrentDirectory(), 16);
+        var neural = NeuralKokoroEngine.GetStatus();
+        Console.WriteLine($"Studio Neural Voice Pack (Kokoro-82M ONNX): {(neural.Installed ? $"READY ({neural.Voices.Count} voices)" : "Not installed (run 'install-neural')")}");
         Console.WriteLine($"Workspace Checkpoints Discovered: {ckpts.Count}");
         return 0;
     }
@@ -228,16 +231,24 @@ Commands:
         return 0;
     }
 
+    private static int RunInstallNeural()
+    {
+        var st = NeuralKokoroEngine.EnsureInstalledAsync(msg => Console.WriteLine($"[neural] {msg}")).GetAwaiter().GetResult();
+        Console.WriteLine(JsonSerializer.Serialize(st, PrettyJson));
+        return 0;
+    }
+
     private static int RunSynth(string[] args)
     {
-        if (args.Length < 3) throw new ArgumentException("Usage: synth <ckpt.vfckpt> \"<text>\" <out.wav> [--speaker default] [--speed 1.0] [--pitch 0] [--f0 0] [--frames 0] [--vocoder hnm|gl]");
-        string ckpt = args[0], text = args[1], outWav = args[2];
+        if (args.Length < 2) throw new ArgumentException("Usage: synth <ckpt.vfckpt|neural> \"<text>\" <out.wav> [--speaker ash|daniel|af_heart|0.6*af_heart+0.4*af_bella] [--speed 1.0] [--pitch 0] [--formant 0] [--vocoder neural|articulatory|hnm|gl]");
+        string ckpt = args[0], text = args[1], outWav = args.Length >= 3 && !args[2].StartsWith("--") ? args[2] : "speech.wav";
+        int optStart = args.Length >= 3 && !args[2].StartsWith("--") ? 3 : 2;
         var opts = new VocalSynthOptions();
 
-        for (int i = 3; i < args.Length - 1; i++)
+        for (int i = optStart; i < args.Length - 1; i++)
         {
             if (args[i] == "--frames" && int.TryParse(args[i + 1], out int f)) { opts.Frames = Math.Clamp(f, 0, 1536); i++; }
-            else if (args[i] == "--speaker") { opts.SpeakerId = args[++i]; }
+            else if (args[i] == "--speaker" || args[i] == "--voice") { opts.SpeakerId = args[++i]; }
             else if (args[i] == "--speed" && float.TryParse(args[i + 1], CultureInfo.InvariantCulture, out float sp)) { opts.Speed = Math.Clamp(sp, 0.4f, 2.5f); i++; }
             else if (args[i] == "--pitch" && float.TryParse(args[i + 1], CultureInfo.InvariantCulture, out float ps)) { opts.PitchShiftSemitones = Math.Clamp(ps, -12f, 12f); i++; }
             else if (args[i] == "--formant" && float.TryParse(args[i + 1], CultureInfo.InvariantCulture, out float fm)) { opts.FormantShiftSemitones = Math.Clamp(fm, -6f, 6f); i++; }
@@ -254,16 +265,20 @@ Commands:
                 {
                     "gl" or "griffin-lim" or "fastgriffinlim" => VocoderMode.FastGriffinLim,
                     "hnm" or "harmonic" or "harmonicplusnoise" => VocoderMode.HarmonicPlusNoise,
-                    _ => VocoderMode.ArticulatoryHybrid
+                    "articulatory" or "klatt" or "formant" => VocoderMode.ArticulatoryHybrid,
+                    _ => VocoderMode.NeuralKokoro
                 };
             }
         }
 
-        var model = NativeVocalTrainer.LoadCheckpoint(ckpt);
+        NativeVocalTrainer model = !ckpt.Equals("neural", StringComparison.OrdinalIgnoreCase) && File.Exists(ckpt)
+            ? NativeVocalTrainer.LoadCheckpoint(ckpt)
+            : new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, 24, 64, 80);
+
         var (audio, _, _, phonemes) = model.SynthesizeAudio(text, opts);
         NativeWavCodec.WriteWavPcm16(outWav, audio, 24000);
-        Console.WriteLine($"Synthesized {audio.Length / 24000.0:F2}s ({opts.Vocoder}, spk={opts.SpeakerId}, pitch={opts.PitchShiftSemitones:+0.#;-0.#;0}st, formant={opts.FormantShiftSemitones:+0.#;-0.#;0}st) -> {outWav}");
-        Console.WriteLine($"Phonemes: {phonemes}");
+        Console.WriteLine($"Synthesized {audio.Length / 24000.0:F2}s ({opts.Vocoder}, voice={opts.SpeakerId}, pitch={opts.PitchShiftSemitones:+0.#;-0.#;0}st, formant={opts.FormantShiftSemitones:+0.#;-0.#;0}st) -> {outWav}");
+        Console.WriteLine($"Phonemes/IPA: {phonemes}");
         return 0;
     }
 

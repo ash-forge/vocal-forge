@@ -1064,11 +1064,45 @@ public partial class MainWindow : Window
 
     private void UpdateSynthDemoBadge()
     {
-        if (SynthDemoBadge == null) return;
-        string ckpt = SynthCkptBox.Text.Trim();
-        SynthDemoBadge.Visibility = !string.IsNullOrWhiteSpace(ckpt) && File.Exists(ckpt)
-            ? Visibility.Collapsed
-            : Visibility.Visible;
+        if (SynthDemoBadge == null || SynthEngineBadgeText == null) return;
+        var st = NeuralKokoroEngine.GetStatus();
+        if (st.Installed)
+        {
+            SynthDemoBadge.Background = new SolidColorBrush(Color.FromRgb(16, 58, 46));
+            SynthDemoBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(16, 185, 129));
+            SynthEngineBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(52, 211, 153));
+            SynthEngineBadgeText.Text = $"✓ Kokoro-82M Human Neural Voice Ready ({st.Voices.Count} voices + blends)";
+            if (BtnInstallNeural != null) BtnInstallNeural.Visibility = Visibility.Collapsed;
+        }
+        else
+        {
+            SynthDemoBadge.Background = new SolidColorBrush(Color.FromRgb(51, 37, 10));
+            SynthDemoBadge.BorderBrush = new SolidColorBrush(Color.FromRgb(120, 82, 18));
+            SynthEngineBadgeText.Foreground = new SolidColorBrush(Color.FromRgb(251, 191, 36));
+            SynthEngineBadgeText.Text = "Neural Voice Pack not installed (click Install for studio human voices)";
+            if (BtnInstallNeural != null) BtnInstallNeural.Visibility = Visibility.Visible;
+        }
+        SynthDemoBadge.Visibility = Visibility.Visible;
+    }
+
+    private async void OnInstallNeuralClick(object sender, RoutedEventArgs e)
+    {
+        BtnInstallNeural.IsEnabled = false;
+        SynthLogBox.Text = "Installing official ONNX Runtime + Apache-2.0 Kokoro-82M Neural Voice Pack (~125 MB)...\n";
+        try
+        {
+            await NeuralKokoroEngine.EnsureInstalledAsync(line =>
+                Dispatcher.Invoke(() => { SynthLogBox.AppendText(line + "\n"); SynthLogBox.ScrollToEnd(); }));
+            UpdateSynthDemoBadge();
+        }
+        catch (Exception ex)
+        {
+            SynthLogBox.AppendText($"Install error: {ex.Message}\n");
+        }
+        finally
+        {
+            BtnInstallNeural.IsEnabled = true;
+        }
     }
 
     private void OnSynthSliderChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
@@ -1111,10 +1145,10 @@ public partial class MainWindow : Window
         if (string.IsNullOrWhiteSpace(text)) return;
 
         string ckpt = SynthCkptBox.Text.Trim();
-        string vocTag = (SynthVocoderCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "ArticulatoryHybrid";
+        string vocTag = (SynthVocoderCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "NeuralKokoro";
         var opts = new VocalSynthOptions
         {
-            SpeakerId = string.IsNullOrWhiteSpace(SynthSpeakerBox.Text) ? "default" : SynthSpeakerBox.Text.Trim(),
+            SpeakerId = string.IsNullOrWhiteSpace(SynthSpeakerBox.Text) ? "ash" : SynthSpeakerBox.Text.Trim(),
             Speed = (float)SynthSpeedSlider.Value,
             PitchShiftSemitones = (float)SynthPitchSlider.Value,
             FormantShiftSemitones = (float)SynthFormantSlider.Value,
@@ -1125,9 +1159,13 @@ public partial class MainWindow : Window
             ReferenceWavPath = string.IsNullOrWhiteSpace(SynthRefBox.Text) ? null : SynthRefBox.Text.Trim(),
             OdeSteps = int.TryParse(SynthOdeBox.Text, out int ode) ? Math.Clamp(ode, 4, 48) : 14,
             TargetF0Hz = float.TryParse(SynthF0Box.Text, CultureInfo.InvariantCulture, out float f0) ? Math.Clamp(f0, 0f, 600f) : 0f,
-            Vocoder = vocTag.Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase)
-                ? VocoderMode.FastGriffinLim
-                : (vocTag.Equals("HarmonicPlusNoise", StringComparison.OrdinalIgnoreCase) ? VocoderMode.HarmonicPlusNoise : VocoderMode.ArticulatoryHybrid)
+            Vocoder = vocTag switch
+            {
+                "FastGriffinLim" => VocoderMode.FastGriffinLim,
+                "HarmonicPlusNoise" => VocoderMode.HarmonicPlusNoise,
+                "ArticulatoryHybrid" => VocoderMode.ArticulatoryHybrid,
+                _ => VocoderMode.NeuralKokoro
+            }
         };
 
         BtnSynthPlay.IsEnabled = false;

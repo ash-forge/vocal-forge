@@ -416,11 +416,25 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
 
         if (method == "GET" && path == "/v1/audio/voices")
         {
-            var voices = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "default" };
+            var voices = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "default", "ash", "daniel", "haven" };
+            var neural = NeuralKokoroEngine.GetStatus();
+            foreach (var v in neural.Voices) voices.Add(v);
             foreach (var c in VocalCheckpointInspector.DiscoverCheckpoints(WorkspaceDir, 32))
                 foreach (var spk in c.Speakers)
                     if (!string.IsNullOrWhiteSpace(spk)) voices.Add(spk);
-            return JsonOk(new { voices = voices.OrderBy(v => v).ToArray() });
+            return JsonOk(new { neural_installed = neural.Installed, voices = voices.OrderBy(v => v).ToArray() });
+        }
+
+        if (method == "GET" && path == "/api/neural/status")
+        {
+            return JsonOk(NeuralKokoroEngine.GetStatus());
+        }
+
+        if (method == "POST" && path == "/api/neural/install")
+        {
+            VocalForgeJob job = StartBackgroundJob("install-neural", j =>
+                NeuralKokoroEngine.EnsureInstalledAsync(j.AppendLog, j.Cts.Token).GetAwaiter().GetResult());
+            return JsonOk(new { ok = true, job_id = job.Id, job = job.ToSnapshot() });
         }
 
         if ((method == "GET" || method == "POST") && path == "/api/haven/probe")
@@ -1003,12 +1017,14 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
 
     private VocalSynthOptions ParseSynthOptions(JsonElement root)
     {
-        string vocStr = GetStr(root, "vocoder") ?? "ArticulatoryHybrid";
-        var voc = vocStr.Equals("FastGriffinLim", StringComparison.OrdinalIgnoreCase) || vocStr.Equals("griffin_lim", StringComparison.OrdinalIgnoreCase)
-            ? VocoderMode.FastGriffinLim
-            : (vocStr.Equals("HarmonicPlusNoise", StringComparison.OrdinalIgnoreCase) || vocStr.Equals("hnm", StringComparison.OrdinalIgnoreCase)
-                ? VocoderMode.HarmonicPlusNoise
-                : VocoderMode.ArticulatoryHybrid);
+        string vocStr = GetStr(root, "vocoder") ?? "NeuralKokoro";
+        var voc = vocStr.ToLowerInvariant() switch
+        {
+            "fastgriffinlim" or "griffin_lim" or "gl" => VocoderMode.FastGriffinLim,
+            "harmonicplusnoise" or "hnm" => VocoderMode.HarmonicPlusNoise,
+            "articulatoryhybrid" or "klatt" or "formant" => VocoderMode.ArticulatoryHybrid,
+            _ => NeuralKokoroEngine.IsInstalled ? VocoderMode.NeuralKokoro : VocoderMode.ArticulatoryHybrid
+        };
 
         return new VocalSynthOptions
         {

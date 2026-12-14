@@ -823,8 +823,37 @@ public sealed class NativeVocalTrainer
     /// </summary>
     public (float[] Audio, float[][] LogMel, float[] F0Hz, string Phonemes) SynthesizeAudio(string text, VocalSynthOptions? opts = null)
     {
+        opts ??= new VocalSynthOptions();
+        if (opts.Vocoder == VocoderMode.NeuralKokoro && NeuralKokoroEngine.IsInstalled)
+        {
+            return NeuralKokoroEngine.Synthesize(text, opts);
+        }
+
         var (phonemes, tokenIds) = CleanRoomG2p.Encode(text);
-        var (audio, mel, f0, _) = SynthesizeFromTokens(tokenIds, opts);
+        var effectiveOpts = opts.Vocoder == VocoderMode.NeuralKokoro
+            ? new VocalSynthOptions
+            {
+                SpeakerId = opts.SpeakerId,
+                Frames = opts.Frames,
+                Speed = opts.Speed,
+                PitchShiftSemitones = opts.PitchShiftSemitones,
+                FormantShiftSemitones = opts.FormantShiftSemitones,
+                VibratoDepthSemitones = opts.VibratoDepthSemitones,
+                VibratoRateHz = opts.VibratoRateHz,
+                TargetF0Hz = opts.TargetF0Hz,
+                CfgScale = opts.CfgScale,
+                UseHeunOde = opts.UseHeunOde,
+                ApplyMastering = opts.ApplyMastering,
+                MelodyScore = opts.MelodyScore,
+                ReferenceWavPath = opts.ReferenceWavPath,
+                ReferenceTimbreBlend = opts.ReferenceTimbreBlend,
+                OdeSteps = opts.OdeSteps,
+                GriffinLimIterations = opts.GriffinLimIterations,
+                Vocoder = VocoderMode.ArticulatoryHybrid,
+                Seed = opts.Seed
+            }
+            : opts;
+        var (audio, mel, f0, _) = SynthesizeFromTokens(tokenIds, effectiveOpts);
         return (audio, mel, f0, phonemes);
     }
 

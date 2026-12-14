@@ -10,6 +10,7 @@ Sibling sovereign Forge pillar alongside `model-studio-ide` (LLMs), `diffusion-f
 
 ## Highlights (`v0.3.0`)
 
+- **Zero-NuGet, Zero-Python Studio Human Neural TTS (`NativeOnnxRuntime`, `NeuralKokoroEngine`)**: Loads official `onnxruntime.dll` directly via `.NET 10` C-ABI `NativeLibrary.Load` + `OrtGetApiBase()` function pointers and runs Apache-2.0 **Kokoro-82M INT8** natively on CPU at ~5–10x real-time across **54 studio human voices** (`af_heart`, `af_bella`, `am_michael`, `bf_emma`, etc.) with real-time **convex voice blending** (`0.65*af_heart+0.35*af_bella`), pure C# ARPAbet→Misaki IPA phonemization (zero `espeak-ng`), and an offline zero-download **Klatt Articulatory Formant (`CleanRoomFormantSynth`)** fallback.
 - **Native Binary RIFF/WAVE Codec & Broadcast Mastering (`NativeWavCodec`, `VocalDspProfiler`)**: Parses PCM 8/16/24/32-bit and IEEE float32 WAV chunks (including `JUNK` and `WAVE_FORMAT_EXTENSIBLE`), applies Blackman-windowed sinc anti-aliasing downsampling to `24 kHz`, 70 Hz 2nd-order Butterworth high-pass rumble filtering, smooth `tanh` soft-limiting, and 8 ms edge de-click fades.
 - **SIMD Spectral DSP, Formant-Shifted HNM Vocoder & Voice Conversion**: `Vector<float>` SIMD `Dot`/`Axpy`/`Rms`, cached 80-bin Slaney log-mel filterbank, sub-sample parabolic autocorrelation $F_0$ pitch & energy extraction, **Fast Griffin-Lim** (momentum `0.99`), **Harmonic-Plus-Noise (HNM) Vocoder** with independent pitch shift (`-12..+12 st`), **vocal-tract formant shifting (`-6..+6 st` without chipmunking)**, sinusoidal vibrato, **Musical Melody Score Singing** (`C4:0.4 E4:0.4 G4:0.8` with portamento), and **Voice-to-Voice Conversion + Reference Timbre Transfer**.
 - **Built-In 24 kHz Mic Capture Studio (Web & Native Windows WinMM)**: Guided phonetically balanced recording prompts with live VU meters in both the Headless Web Studio (zero-dep Web Audio PCM16) and the native WPF Desktop Studio (pure `winmm.dll` P/Invoke), saving mastered 24 kHz `.wav` + `.txt` pairs straight into Dataset Foundry.
@@ -29,6 +30,13 @@ dotnet run -c Release --no-build -- test
 
 # Launch Native WPF Desktop Studio (Windows)
 dotnet run -c Release --no-build
+
+# Install Studio Human Neural Voice Pack (~125 MB, Apache-2.0 Kokoro-82M + ONNX Runtime)
+dotnet run -c Release --no-build -- install-neural
+
+# Synthesize studio-quality human speech (single voice or custom blend!)
+dotnet run -c Release --no-build -- synth neural "Hello Daniel, Haven Vocal Forge is online!" ./ash.wav --voice ash
+dotnet run -c Release --no-build -- synth neural "Custom blended voice." ./blend.wav --voice "0.6*af_heart+0.4*af_nova"
 
 # Runtime & SIMD check + live haven-server-cs probe
 dotnet run -c Release --no-build -- doctor

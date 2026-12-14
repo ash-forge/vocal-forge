@@ -12,6 +12,7 @@ public enum VocalModelArchitecture
 
 public enum VocoderMode
 {
+    NeuralKokoro,
     ArticulatoryHybrid,
     HarmonicPlusNoise,
     FastGriffinLim
@@ -195,7 +196,7 @@ public sealed class VocalSynthOptions
     public float ReferenceTimbreBlend { get; set; } = 0.55f;
     public int OdeSteps { get; set; } = 14;
     public int GriffinLimIterations { get; set; } = 28;
-    public VocoderMode Vocoder { get; set; } = VocoderMode.ArticulatoryHybrid;
+    public VocoderMode Vocoder { get; set; } = VocoderMode.NeuralKokoro;
     public int Seed { get; set; } = 777;
 }
 
