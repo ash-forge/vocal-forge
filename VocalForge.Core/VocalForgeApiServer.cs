@@ -255,7 +255,10 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         if (reqParts.Length < 2) return (null, null, new(), []);
 
         string method = reqParts[0].ToUpperInvariant();
-        string path = reqParts[1].Split('?')[0];
+        string rawTarget = reqParts[1];
+        int qIdx = rawTarget.IndexOf('?');
+        string path = qIdx >= 0 ? rawTarget[..qIdx] : rawTarget;
+        string rawQuery = qIdx >= 0 ? rawTarget[(qIdx + 1)..] : "";
 
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         for (int i = 1; i < lines.Length; i++)
@@ -264,6 +267,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (colon > 0)
                 headers[lines[i][..colon].Trim()] = lines[i][(colon + 1)..].Trim();
         }
+        headers["X-Internal-Query"] = rawQuery;
 
         int contentLength = 0;
         if (headers.TryGetValue("Content-Length", out string? clStr) && int.TryParse(clStr, out int parsedCl))
@@ -1037,7 +1041,125 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             return JsonOk(new { ok = true, gguf_path = res.GgufPath, bytes = res.GgufBytes, tensors = res.ExportedTensors, quantized = res.QuantizedTensors, quant = quant.ToString() });
         }
 
+        if (method == "POST" && path == "/api/verify")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string targetPath = GetStr(doc.RootElement, "path") ?? "";
+            if (string.IsNullOrWhiteSpace(targetPath) || !File.Exists(targetPath))
+                return JsonError("400 Bad Request", "Valid existing model file path (.vfckpt, .safetensors, .gguf) is required.");
+            var report = VocalCheckpointInspector.VerifyBundle(targetPath);
+            return JsonOk(new { ok = report.Passed, report });
+        }
+
+        if (method == "POST" && path == "/api/dataset/manifest")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string dir = GetStr(doc.RootElement, "dataset_dir") ?? "";
+            if (string.IsNullOrWhiteSpace(dir))
+                return JsonError("400 Bad Request", "dataset_dir is required.");
+            string filter = (GetStr(doc.RootElement, "filter") ?? "all").Trim().ToLowerInvariant();
+            int offset = Math.Max(0, GetInt(doc.RootElement, "offset", 0));
+            int limit = Math.Clamp(GetInt(doc.RootElement, "limit", 40), 1, 200);
+
+            var all = VoiceDatasetFoundry.LoadManifestEntries(dir);
+            int needsReview = all.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
+            int verified = all.Count - needsReview;
+            double totalMinutes = all.Sum(e => e.DurationSeconds) / 60.0;
+            var speakers = all.Select(e => e.SpeakerId).Where(s => !string.IsNullOrWhiteSpace(s)).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToArray();
+
+            IEnumerable<DatasetManifestEntry> filtered = filter switch
+            {
+                "needs_review" => all.Where(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase)),
+                "verified" => all.Where(e => !string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase)),
+                _ => all
+            };
+            var filteredList = filtered.ToList();
+            var page = filteredList.Skip(offset).Take(limit).ToList();
+
+            return JsonOk(new
+            {
+                ok = true,
+                dataset_dir = Path.GetFullPath(dir),
+                total = all.Count,
+                filtered_total = filteredList.Count,
+                verified,
+                needs_review = needsReview,
+                total_minutes = Math.Round(totalMinutes, 2),
+                speakers,
+                offset,
+                limit,
+                entries = page
+            });
+        }
+
+        if (method == "GET" && path == "/api/dataset/clip")
+        {
+            string rawQuery = headers.TryGetValue("X-Internal-Query", out var rq) ? rq : "";
+            var qParams = ParseQueryParams(rawQuery);
+            qParams.TryGetValue("dir", out string? dir);
+            qParams.TryGetValue("id", out string? uttId);
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(uttId))
+                return JsonError("400 Bad Request", "Query parameters 'dir' and 'id' are required.");
+
+            string? clipPath = VoiceDatasetFoundry.ResolveSafeClipPath(dir, uttId);
+            if (clipPath == null)
+                return JsonError("404 Not Found", "Dataset clip not found.");
+            return ("200 OK", "audio/wav", File.ReadAllBytes(clipPath));
+        }
+
+        if (method == "POST" && path == "/api/dataset/entry/update")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string dir = GetStr(doc.RootElement, "dataset_dir") ?? "";
+            string uttId = GetStr(doc.RootElement, "utterance_id") ?? "";
+            string transcript = GetStr(doc.RootElement, "transcript") ?? "";
+            string? speaker = GetStr(doc.RootElement, "speaker_id");
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(uttId))
+                return JsonError("400 Bad Request", "dataset_dir and utterance_id are required.");
+
+            var updated = VoiceDatasetFoundry.UpdateManifestEntry(dir, uttId, transcript, speaker);
+            return JsonOk(new { ok = true, entry = updated });
+        }
+
+        if (method == "POST" && path == "/api/dataset/entry/delete")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string dir = GetStr(doc.RootElement, "dataset_dir") ?? "";
+            string uttId = GetStr(doc.RootElement, "utterance_id") ?? "";
+            if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(uttId))
+                return JsonError("400 Bad Request", "dataset_dir and utterance_id are required.");
+
+            bool removed = VoiceDatasetFoundry.DeleteManifestEntry(dir, uttId, deleteAudioFile: true);
+            return removed ? JsonOk(new { ok = true, utterance_id = uttId }) : JsonError("404 Not Found", "Utterance not found.");
+        }
+
+        if (method == "POST" && path == "/api/dataset/repack")
+        {
+            using var doc = ParseJsonBody(bodyBytes);
+            string dir = GetStr(doc.RootElement, "dataset_dir") ?? "";
+            if (string.IsNullOrWhiteSpace(dir))
+                return JsonError("400 Bad Request", "dataset_dir is required.");
+
+            var rep = VoiceDatasetFoundry.RepackDatasetTar(dir);
+            return JsonOk(new { ok = true, report = rep });
+        }
+
         return JsonError("404 Not Found", "Endpoint not found.");
+    }
+
+    private static Dictionary<string, string> ParseQueryParams(string query)
+    {
+        var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        if (string.IsNullOrWhiteSpace(query)) return map;
+        foreach (string pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int eq = pair.IndexOf('=');
+            if (eq <= 0) continue;
+            string k = Uri.UnescapeDataString(pair[..eq].Replace('+', ' '));
+            string v = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
+            map[k] = v;
+        }
+        return map;
     }
 
     private VocalSynthOptions ParseSynthOptions(JsonElement root)

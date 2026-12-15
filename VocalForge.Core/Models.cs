@@ -341,3 +341,42 @@ public sealed record VoicePackageSummary(
     long GgufBytes = 0,
     int GgufQuantizedTensors = 0,
     string? GgufQuant = null);
+
+public sealed record DatasetRepackReport(
+    string DatasetDir,
+    int SegmentsPacked,
+    int VerifiedCount,
+    int NeedsReviewCount,
+    double TotalMinutes,
+    string TarShardPath,
+    long TarBytes);
+
+public sealed record VerifiedTensorStat(
+    string Name,
+    string DType,
+    int[] Shape,
+    long Elements,
+    float Min,
+    float Max,
+    float Rms,
+    int NanCount,
+    int InfCount,
+    bool AllZero);
+
+public sealed record VoiceModelVerificationReport(
+    string FilePath,
+    string Format,
+    long FileSizeBytes,
+    string Sha256,
+    bool Passed,
+    int TensorCount,
+    long TotalParameters,
+    int TotalNanCount,
+    int TotalInfCount,
+    int DegenerateZeroTensors,
+    bool HasEmbeddedG2pVocab,
+    IReadOnlyList<string> Speakers,
+    IReadOnlyList<string> Checks,
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<string> Errors,
+    IReadOnlyList<VerifiedTensorStat> TensorStats);

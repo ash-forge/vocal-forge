@@ -118,6 +118,18 @@
   .btn:hover { border-color: rgba(56,189,248,0.5); color: #fff; }
   .btn:disabled { opacity: 0.45; cursor: not-allowed; }
   .btn-primary { background: linear-gradient(135deg, #0284c7, #7c3aed); border-color: transparent; color: #fff; }
+  .btn-sm { padding: 5px 10px; font-size: 0.78rem; border-radius: 7px; }
+  .btn-danger { border-color: rgba(248,113,113,0.4); color: #fca5a5; }
+  .btn-danger:hover { border-color: #f87171; background: rgba(248,113,113,0.14); }
+  .filter-pill { background: var(--surface2); border: 1px solid var(--border); color: var(--muted); border-radius: 999px; padding: 5px 12px; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+  .filter-pill.active { background: rgba(56,189,248,0.16); border-color: rgba(56,189,248,0.45); color: #fff; }
+  .review-progress { height: 7px; border-radius: 999px; background: #0a0f1a; border: 1px solid var(--border); overflow: hidden; margin: 10px 0 12px; }
+  .review-bar { height: 100%; background: linear-gradient(90deg, #10b981, #38bdf8); width: 0%; transition: width 0.25s ease; }
+  .review-list { display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto; padding-right: 4px; }
+  .review-clip { background: #0a0f1a; border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px; display: flex; flex-direction: column; gap: 7px; }
+  .review-clip.needs-review { border-color: rgba(251,191,36,0.35); }
+  .review-clip.verified { border-color: rgba(52,211,153,0.32); }
+  .phoneme-preview { font-family: var(--mono); font-size: 0.73rem; color: #94a3b8; word-break: break-word; }
   .btn-ok { background: linear-gradient(135deg, #059669, #0284c7); border-color: transparent; color: #fff; }
   .btn-danger { background: rgba(248,113,113,0.18); border-color: rgba(248,113,113,0.45); color: #fecaca; }
   .bp-card { cursor: pointer; transition: border-color 0.15s, background 0.15s; }
@@ -347,6 +359,36 @@
       </div>
       <pre id="foundry-out">Ready.</pre>
     </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <h2 style="margin:0;">📝 Dataset Clip &amp; Transcript Review Studio</h2>
+        <div id="rev-stats-badges" class="row"></div>
+      </div>
+      <p class="muted" style="margin-top:0;">Listen to any curated 24 kHz clip, type its exact spoken/sung transcript (press <code>Enter</code> to save &amp; jump to the next clip), delete noisy takes, and repack <code>dataset-000000.tar</code> before GPU/TPU training.</p>
+      <div class="row" style="margin-bottom:10px;">
+        <div class="field" style="flex:2;"><label>Curated Dataset Directory (contains manifest.jsonl)</label><input id="rev-dir" placeholder="C:\datasets\curated_24k" /></div>
+        <button class="btn btn-primary" id="btn-rev-load" style="align-self:flex-end;">📂 Load Clips</button>
+        <button class="btn" id="btn-rev-repack" style="align-self:flex-end;">📦 Repack .tar Shard</button>
+      </div>
+      <div class="review-progress"><div id="rev-progress-bar" class="review-bar"></div></div>
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <div class="row">
+          <button class="filter-pill active" data-rev-filter="all">All Clips</button>
+          <button class="filter-pill" data-rev-filter="needs_review">⚠️ Needs Review</button>
+          <button class="filter-pill" data-rev-filter="verified">✅ Verified</button>
+        </div>
+        <div class="row">
+          <button class="btn btn-sm" id="btn-rev-prev" disabled>← Prev</button>
+          <span id="rev-page-lbl" class="muted" style="font-size:0.8rem;">Page 1</span>
+          <button class="btn btn-sm" id="btn-rev-next" disabled>Next →</button>
+        </div>
+      </div>
+      <audio id="rev-player" controls style="display:none;width:100%;margin-bottom:10px;"></audio>
+      <div id="rev-list" class="review-list">
+        <div class="muted" style="font-size:0.85rem;">Curate a dataset above or enter a curated dataset folder and click <strong>Load Clips</strong> to review and edit transcripts.</div>
+      </div>
+    </div>
   </section>
 
   <!-- Train & Blueprint -->
@@ -568,8 +610,10 @@
         <div class="field"><label>Bundle Precision</label><select id="pkg-prec"><option value="BF16">BF16</option><option value="F16">F16</option><option value="F32">F32</option></select></div>
         <div class="field"><label>GGUF v3 Quant</label><select id="pkg-quant"><option value="Q8_0">Q8_0</option><option value="BF16">BF16</option><option value="F16">F16</option><option value="F32">F32</option></select></div>
         <button class="btn btn-primary" id="btn-package-model" style="align-self:flex-end;">📦 Package SafeTensors + GGUF v3</button>
+        <button class="btn" id="btn-verify-model" style="align-self:flex-end;border-color:var(--ok);color:var(--ok);">✅ Deep Verify Model</button>
       </div>
-      <pre id="pkg-out">Select a trained checkpoint and click Package to export portable voice model weights.</pre>
+      <div id="pkg-verify-badges" class="row" style="margin-bottom:8px;"></div>
+      <pre id="pkg-out" style="white-space:pre-wrap;word-break:break-word;">Select a trained checkpoint and click Package to export portable voice model weights, or click Deep Verify Model to scan every tensor for NaN/Inf &amp; GGUF alignment.</pre>
     </div>
 
     <div class="card">
@@ -1208,9 +1252,199 @@ document.getElementById('btn-curate').addEventListener('click', async () => {
     };
     const data = await apiJson('/api/curate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     document.getElementById('foundry-out').textContent = JSON.stringify(data, null, 2);
+    if (body.output_dir) document.getElementById('rev-dir').value = body.output_dir;
     toast('Dataset curation job started: ' + data.job_id);
     ensureJobPolling();
   } catch (e) { toast(e.message); }
+});
+
+// ───────────────────── DATASET CLIP & TRANSCRIPT REVIEW STUDIO ─────────────────────
+let revFilter = 'all';
+let revOffset = 0;
+const revLimit = 25;
+let revTotalFiltered = 0;
+let revStatsState = { total: 0, verified: 0, needs_review: 0, total_minutes: 0 };
+
+function renderReviewStatsBar() {
+  const pct = revStatsState.total > 0 ? Math.round((revStatsState.verified / revStatsState.total) * 100) : 0;
+  document.getElementById('rev-progress-bar').style.width = pct + '%';
+  document.getElementById('rev-stats-badges').innerHTML = [
+    `<span class="badge b-info">${revStatsState.total} clips · ${revStatsState.total_minutes} min</span>`,
+    `<span class="badge b-ok">✓ ${revStatsState.verified} verified (${pct}%)</span>`,
+    revStatsState.needs_review > 0 ? `<span class="badge b-warn">⚠ ${revStatsState.needs_review} needs review</span>` : ''
+  ].join('');
+}
+
+async function loadDatasetManifest(resetPage = false) {
+  const dir = document.getElementById('rev-dir')?.value?.trim() || document.getElementById('fd-dst')?.value?.trim() || '';
+  if (!dir) { toast('Enter a curated dataset directory (contains manifest.jsonl) first.'); return; }
+  document.getElementById('rev-dir').value = dir;
+  if (resetPage) revOffset = 0;
+  try {
+    const data = await apiJson('/api/dataset/manifest', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataset_dir: dir, filter: revFilter, offset: revOffset, limit: revLimit })
+    });
+    revTotalFiltered = data.filtered_total || 0;
+    revStatsState = {
+      total: data.total || 0,
+      verified: data.verified || 0,
+      needs_review: data.needs_review || 0,
+      total_minutes: data.total_minutes || 0
+    };
+    renderReviewStatsBar();
+
+    const curPage = Math.floor(revOffset / revLimit) + 1;
+    const totalPages = Math.max(1, Math.ceil(revTotalFiltered / revLimit));
+    document.getElementById('rev-page-lbl').textContent = `Page ${curPage} / ${totalPages} (${revTotalFiltered} shown)`;
+    document.getElementById('btn-rev-prev').disabled = revOffset <= 0;
+    document.getElementById('btn-rev-next').disabled = (revOffset + revLimit) >= revTotalFiltered;
+
+    const list = document.getElementById('rev-list');
+    const entries = data.entries || [];
+    if (!entries.length) {
+      list.innerHTML = '<div class="muted" style="font-size:0.85rem;">No clips match this filter.</div>';
+      return;
+    }
+
+    list.innerHTML = entries.map((e, idx) => {
+      const needs = (e.TranscriptSource || '').toLowerCase() === 'needs_review';
+      const uttId = escHtml(e.UtteranceId);
+      const spk = escHtml(e.SpeakerId || 'default');
+      const txt = escHtml(e.Transcript || '');
+      const ph = escHtml(e.Phonemes || '');
+      return `<div class="review-clip ${needs ? 'needs-review' : 'verified'}" data-utt="${uttId}">
+        <div class="row" style="justify-content:space-between;">
+          <div class="row" style="gap:6px;">
+            <button class="btn btn-sm" data-rev-play="${uttId}">▶ Play</button>
+            <strong style="font-family:var(--mono);font-size:0.78rem;color:#e2e8f0;">${uttId}</strong>
+            <span class="badge ${needs ? 'b-warn' : 'b-ok'}">${needs ? '⚠ needs_review' : '✓ ' + escHtml(e.TranscriptSource || 'verified')}</span>
+            <span class="badge b-info">${Number(e.DurationSeconds || 0).toFixed(2)}s · SNR ${Number(e.EstimatedSnrDb || 0).toFixed(1)}dB · ${Math.round(e.MedianF0Hz || 0)}Hz</span>
+          </div>
+          <div class="row" style="gap:6px;">
+            <input class="rev-spk-input" data-utt="${uttId}" value="${spk}" style="width:96px;padding:4px 8px;font-size:0.78rem;" title="Speaker ID" />
+            <button class="btn btn-sm btn-primary" data-rev-save="${uttId}">✓ Save</button>
+            <button class="btn btn-sm btn-danger" data-rev-del="${uttId}" title="Delete noisy clip">🗑</button>
+          </div>
+        </div>
+        <input class="rev-txt-input" data-utt="${uttId}" data-idx="${idx}" value="${txt}" placeholder="Type exact spoken/sung words and press Enter to save &amp; advance..." />
+        <div class="phoneme-preview" data-rev-ph="${uttId}">G2P: ${ph}</div>
+      </div>`;
+    }).join('');
+  } catch (e) {
+    toast('Manifest load error: ' + e.message);
+  }
+}
+
+async function saveReviewEntry(uttId, advanceNext = false) {
+  const dir = document.getElementById('rev-dir')?.value?.trim();
+  const row = document.querySelector(`.review-clip[data-utt="${CSS.escape(uttId)}"]`);
+  if (!dir || !row) return;
+  const txtInput = row.querySelector('.rev-txt-input');
+  const spkInput = row.querySelector('.rev-spk-input');
+  try {
+    const data = await apiJson('/api/dataset/entry/update', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        dataset_dir: dir,
+        utterance_id: uttId,
+        transcript: txtInput?.value || '',
+        speaker_id: spkInput?.value || null
+      })
+    });
+    const entry = data.entry;
+    const wasNeeds = row.classList.contains('needs-review');
+    const needs = (entry.TranscriptSource || '').toLowerCase() === 'needs_review';
+    if (wasNeeds !== needs) {
+      revStatsState.verified += needs ? -1 : 1;
+      revStatsState.needs_review += needs ? 1 : -1;
+      renderReviewStatsBar();
+    }
+    row.classList.toggle('needs-review', needs);
+    row.classList.toggle('verified', !needs);
+    const phEl = row.querySelector('[data-rev-ph]');
+    if (phEl) phEl.textContent = 'G2P: ' + (entry.Phonemes || '');
+    const badge = row.querySelector('.badge.b-warn, .badge.b-ok');
+    if (badge) {
+      badge.className = 'badge ' + (needs ? 'b-warn' : 'b-ok');
+      badge.textContent = needs ? '⚠ needs_review' : '✓ ' + entry.TranscriptSource;
+    }
+    toast(`Saved transcript for ${uttId} (${(entry.TokenIds || []).length} tokens)`);
+    if (advanceNext) {
+      const nextRow = row.nextElementSibling;
+      const nextInput = nextRow?.querySelector('.rev-txt-input');
+      if (nextInput) { nextInput.focus(); nextInput.select(); }
+    }
+  } catch (e) { toast('Save error: ' + e.message); }
+}
+
+document.getElementById('btn-rev-load')?.addEventListener('click', () => loadDatasetManifest(true));
+document.getElementById('btn-rev-prev')?.addEventListener('click', () => { revOffset = Math.max(0, revOffset - revLimit); loadDatasetManifest(false); });
+document.getElementById('btn-rev-next')?.addEventListener('click', () => { revOffset += revLimit; loadDatasetManifest(false); });
+document.querySelectorAll('[data-rev-filter]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    revFilter = btn.dataset.revFilter || 'all';
+    document.querySelectorAll('[data-rev-filter]').forEach(b => b.classList.toggle('active', b === btn));
+    loadDatasetManifest(true);
+  });
+});
+
+document.getElementById('btn-rev-repack')?.addEventListener('click', async () => {
+  const dir = document.getElementById('rev-dir')?.value?.trim();
+  if (!dir) { toast('Load a curated dataset folder first.'); return; }
+  try {
+    const data = await apiJson('/api/dataset/repack', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ dataset_dir: dir })
+    });
+    const r = data.report;
+    document.getElementById('foundry-out').textContent = JSON.stringify(r, null, 2);
+    toast(`Repacked ${r.SegmentsPacked} clips (${r.VerifiedCount} verified) -> ${(r.TarBytes / 1024).toFixed(1)} KB .tar`);
+    await loadDatasetManifest(false);
+  } catch (e) { toast('Repack error: ' + e.message); }
+});
+
+document.getElementById('rev-list')?.addEventListener('click', async e => {
+  const playBtn = e.target.closest('[data-rev-play]');
+  if (playBtn) {
+    const dir = document.getElementById('rev-dir')?.value?.trim();
+    const uttId = playBtn.dataset.revPlay;
+    const player = document.getElementById('rev-player');
+    const url = `/api/dataset/clip?dir=${encodeURIComponent(dir)}&id=${encodeURIComponent(uttId)}&_t=${Date.now()}`;
+    player.src = url;
+    player.style.display = 'block';
+    player.play().catch(() => {});
+    return;
+  }
+  const saveBtn = e.target.closest('[data-rev-save]');
+  if (saveBtn) {
+    await saveReviewEntry(saveBtn.dataset.revSave, false);
+    return;
+  }
+  const delBtn = e.target.closest('[data-rev-del]');
+  if (delBtn) {
+    const dir = document.getElementById('rev-dir')?.value?.trim();
+    const uttId = delBtn.dataset.revDel;
+    try {
+      await apiJson('/api/dataset/entry/delete', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dataset_dir: dir, utterance_id: uttId })
+      });
+      toast('Deleted clip ' + uttId);
+      await loadDatasetManifest(false);
+    } catch (err) { toast('Delete error: ' + err.message); }
+  }
+});
+
+document.getElementById('rev-list')?.addEventListener('keydown', async e => {
+  if (e.key === 'Enter' && e.target.classList.contains('rev-txt-input')) {
+    e.preventDefault();
+    await saveReviewEntry(e.target.dataset.utt, true);
+  }
 });
 
 // ───────────────────── TRAINING & DEMO TRAIN ─────────────────────
@@ -1532,6 +1766,7 @@ document.getElementById('btn-init-project')?.addEventListener('click', async () 
     document.getElementById('mic-dir').value = p.RawAudioDir;
     document.getElementById('fd-src').value = p.RawAudioDir;
     document.getElementById('fd-dst').value = p.CuratedDatasetDir;
+    document.getElementById('rev-dir').value = p.CuratedDatasetDir;
     document.getElementById('tr-data').value = p.CuratedDatasetDir;
     document.getElementById('tr-out').value = p.ModelOutputDir;
     document.getElementById('pkg-name').value = p.Config.ProjectName;
@@ -1561,9 +1796,35 @@ document.getElementById('btn-package-model')?.addEventListener('click', async ()
       })
     });
     document.getElementById('pkg-out').textContent = JSON.stringify(data.summary, null, 2);
+    if (data.summary?.SafeTensorsPath) document.getElementById('pkg-out-st').value = data.summary.SafeTensorsPath;
+    if (data.summary?.GgufPath) document.getElementById('pkg-out-gguf').value = data.summary.GgufPath;
     toast('Packaged portable SafeTensors & GGUF v3 model!');
     refreshCheckpoints();
   } catch (e) { toast('Package error: ' + e.message); document.getElementById('pkg-out').textContent = 'Error: ' + e.message; }
+});
+
+document.getElementById('btn-verify-model')?.addEventListener('click', async () => {
+  try {
+    const candidate = document.getElementById('pkg-out-gguf').value.trim()
+      || document.getElementById('pkg-out-st').value.trim()
+      || document.getElementById('pkg-in').value.trim();
+    if (!candidate) { toast('Enter a .gguf, .safetensors, or .vfckpt path to verify.'); return; }
+    document.getElementById('pkg-out').textContent = 'Running deep binary, GGUF alignment & zero-NaN weight scan...';
+    const data = await apiJson('/api/verify', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: candidate })
+    });
+    const r = data.report;
+    document.getElementById('pkg-verify-badges').innerHTML = [
+      `<span class="badge ${r.Passed ? 'b-ok' : 'b-err'}">${r.Passed ? '✓ VERIFIED PASS' : '✗ VERIFICATION FAILED'}</span>`,
+      `<span class="badge b-info">${escHtml(r.Format)} · ${r.TensorCount} tensors · ${Number(r.TotalParameters || 0).toLocaleString()} params</span>`,
+      `<span class="badge ${(r.TotalNanCount + r.TotalInfCount) === 0 ? 'b-ok' : 'b-err'}">NaN=${r.TotalNanCount} · Inf=${r.TotalInfCount}</span>`,
+      r.HasEmbeddedG2pVocab ? '<span class="badge b-ok">✓ G2P Vocab Embedded</span>' : ''
+    ].join('');
+    document.getElementById('pkg-out').textContent = JSON.stringify(r, null, 2);
+    toast(r.Passed ? `Verified ${r.Format} cleanly (0 NaN/Inf)!` : 'Verification reported issues — see log.');
+  } catch (e) { toast('Verify error: ' + e.message); document.getElementById('pkg-out').textContent = 'Verify error: ' + e.message; }
 });
 
 // ───────────────────── HAVEN PROBE & DELEGATED ACTIONS ─────────────────────
@@ -1652,8 +1913,12 @@ python ./my_voice/out/train_vocal_kernel.py --phase all --steps 2000 --vocoder-s
 vocal-forge package ./my_voice/out/vocal_model.vfckpt ./my_voice/out/my_voice_bundle.safetensors \\
   --precision BF16 --gguf ./my_voice/out/my_voice-q8_0.gguf --quant Q8_0
 
-# 5. Inspect any .vfckpt, .safetensors, or .gguf voice model
-vocal-forge inspect ./my_voice/out/my_voice-q8_0.gguf`;
+# 5. Inspect & deep-verify any .vfckpt, .safetensors, or .gguf voice model (zero-NaN/Inf + alignment)
+vocal-forge inspect ./my_voice/out/my_voice-q8_0.gguf
+vocal-forge verify ./my_voice/out/my_voice-q8_0.gguf
+
+# 6. Repack POSIX .tar shard after reviewing/editing transcripts in manifest.jsonl
+vocal-forge repack ./my_voice/dataset_24k`;
 
 refreshOverview();
 loadBlueprints();

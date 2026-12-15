@@ -41,6 +41,8 @@ public static class Program
                 "convert" or "vc" => RunConvert(rest),
                 "haven-check" => RunHavenCheck(rest),
                 "inspect" => RunInspect(rest),
+                "verify" => RunVerify(rest),
+                "repack" => RunRepack(rest),
                 "emit-kernel" => RunEmitKernel(rest),
                 "serve" => RunServeAsync(rest).GetAwaiter().GetResult(),
                 _ => UnknownCommand(cmd)
@@ -78,6 +80,8 @@ Copyright (C) 2026 Daniel Elliott / Barrer Software (AGPLv3 | Commercial)
        [--vocoder <voc.safetensors>] [--precision BF16|F16|F32] [--gguf <out.gguf>] [--quant Q8_0|BF16|F16|F32] [--name <n>]
      export-gguf <in.safetensors> <out.gguf> [--quant Q8_0|BF16|F16|F32] [--name <n>]
      inspect <file.vfckpt|.safetensors|.gguf> Inspect checkpoint headers, tensor shapes, speakers & SHA-256
+     verify <file.vfckpt|.safetensors|.gguf>  Deep binary & numerical zero-NaN/Inf verification across all tensors
+     repack <dataset_dir>                     Rebuild POSIX ustar .tar shard & vocab.json from edited manifest.jsonl
 
 Utilities:
   g2p "<text>" [--speed 1.0]               Normalize text & encode to ARPAbet phonemes, token IDs & duration
@@ -158,6 +162,22 @@ Utilities:
         }
         var res = VoiceModelPackager.ExportGguf(inSt, outGguf, name, quant, msg => Console.WriteLine($"[gguf] {msg}"));
         Console.WriteLine(JsonSerializer.Serialize(new { gguf_path = res.GgufPath, bytes = res.GgufBytes, tensors = res.ExportedTensors, quantized = res.QuantizedTensors, quant = quant.ToString() }, PrettyJson));
+        return 0;
+    }
+
+    private static int RunVerify(string[] args)
+    {
+        if (args.Length == 0) throw new ArgumentException("Usage: verify <file.vfckpt|file.safetensors|file.gguf>");
+        var report = VocalCheckpointInspector.VerifyBundle(args[0]);
+        Console.WriteLine(JsonSerializer.Serialize(report, PrettyJson));
+        return report.Passed ? 0 : 2;
+    }
+
+    private static int RunRepack(string[] args)
+    {
+        if (args.Length == 0) throw new ArgumentException("Usage: repack <curated_dataset_dir>");
+        var report = VoiceDatasetFoundry.RepackDatasetTar(args[0], msg => Console.WriteLine($"[repack] {msg}"));
+        Console.WriteLine(JsonSerializer.Serialize(report, PrettyJson));
         return 0;
     }
 

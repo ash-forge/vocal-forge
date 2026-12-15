@@ -369,4 +369,225 @@ public static class VocalCheckpointInspector
         byte[] hash = SHA256.HashData(buf.AsSpan(0, 8 + read));
         return Convert.ToHexString(hash).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// Deep binary and numerical weight integrity verifier for .vfckpt, .safetensors, and native GGUF v3
+    /// voice models. Scans every tensor (including Q8_0 / BF16 / F16 / F32 decoding) for NaN/Inf,
+    /// verifies bounds/alignment, and checks embedded Clean-Room G2P vocabulary and speaker metadata.
+    /// </summary>
+    public static VoiceModelVerificationReport VerifyBundle(string filePath)
+    {
+        var info = Inspect(filePath, computeFullHash: true);
+        var checks = new List<string>();
+        var warnings = new List<string>();
+        var errors = new List<string>();
+        var tensorStats = new List<VerifiedTensorStat>();
+
+        checks.Add($"Header parsed cleanly ({info.Format}, {info.FileSizeBytes:N0} bytes, SHA-256={info.Sha256[..12]}...).");
+
+        if (info.Tensors.Count == 0)
+            errors.Add("Model contains zero tensors.");
+
+        bool hasG2p = false;
+        if (info.Metadata.TryGetValue("haven_voice.g2p_vocab_json", out var vocabJson) && !string.IsNullOrWhiteSpace(vocabJson))
+        {
+            try
+            {
+                using var vdoc = JsonDocument.Parse(vocabJson);
+                int vSize = vdoc.RootElement.TryGetProperty("vocab_size", out var vs) ? vs.GetInt32() : 0;
+                if (vSize == CleanRoomG2p.Inventory.Length)
+                {
+                    hasG2p = true;
+                    checks.Add($"Embedded Clean-Room G2P vocabulary valid ({vSize} tokens).");
+                }
+                else
+                {
+                    warnings.Add($"Embedded G2P vocab_size={vSize} differs from current Clean-Room inventory ({CleanRoomG2p.Inventory.Length}).");
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"Corrupt embedded haven_voice.g2p_vocab_json: {ex.Message}");
+            }
+        }
+        else if (info.Format.StartsWith("GGUF", StringComparison.OrdinalIgnoreCase) ||
+                 (info.Metadata.TryGetValue("modelspec.architecture", out var msArch) && msArch == "haven_voice_bundle"))
+        {
+            warnings.Add("Packaged voice bundle does not contain embedded haven_voice.g2p_vocab_json.");
+        }
+
+        if (info.Speakers.Count > 0)
+            checks.Add($"Speaker roster present ({info.Speakers.Count}: {string.Join(", ", info.Speakers.Take(8))}).");
+        else
+            warnings.Add("No speaker identifiers declared in model metadata.");
+
+        int totalNans = 0;
+        int totalInfs = 0;
+        int zeroTensors = 0;
+
+        if (info.Format.StartsWith("VFMEL", StringComparison.OrdinalIgnoreCase))
+        {
+            try
+            {
+                var model = NativeVocalTrainer.LoadCheckpoint(filePath);
+                checks.Add($"NativeVocalTrainer.LoadCheckpoint succeeded (VFMEL v{model.FormatVersion}, hidden={model.HiddenDim}, mel={model.MelBins}).");
+
+                var namedArrays = new List<(string Name, float[] Data, int[] Shape)>
+                {
+                    ("token_embed.weight", model.TokenEmbed, [model.VocabSize, model.CondDim]),
+                    ("flow_mlp.fc1.weight", model.W1, [model.HiddenDim, model.InputDim]),
+                    ("flow_mlp.fc1.bias", model.B1, [model.HiddenDim]),
+                    ("flow_mlp.fc2.weight", model.W2, [model.MelBins, model.HiddenDim]),
+                    ("flow_mlp.fc2.bias", model.B2, [model.MelBins]),
+                    ("ema.flow_mlp.fc1.weight", model.EmaW1, [model.HiddenDim, model.InputDim]),
+                    ("ema.flow_mlp.fc2.weight", model.EmaW2, [model.MelBins, model.HiddenDim])
+                };
+                if (model.FormatVersion >= 2)
+                    namedArrays.Insert(1, ("speaker_embed.weight", model.SpeakerEmbed, [model.MaxSpeakers, model.SpeakerDim]));
+                if (model.FormatVersion >= 3)
+                {
+                    namedArrays.Add(("flow_mlp.res.weight", model.WRes, [model.HiddenDim, model.HiddenDim]));
+                    namedArrays.Add(("flow_mlp.res.bias", model.BRes, [model.HiddenDim]));
+                    namedArrays.Add(("ema.flow_mlp.res.weight", model.EmaWRes, [model.HiddenDim, model.HiddenDim]));
+                }
+
+                foreach (var (name, arr, shape) in namedArrays)
+                {
+                    var stat = ComputeFloatStats(name, "F32", shape, arr);
+                    tensorStats.Add(stat);
+                    totalNans += stat.NanCount;
+                    totalInfs += stat.InfCount;
+                    if (stat.AllZero && !name.EndsWith(".bias", StringComparison.Ordinal)) zeroTensors++;
+                }
+            }
+            catch (Exception ex)
+            {
+                errors.Add($"Failed to deserialize .vfckpt weights: {ex.Message}");
+            }
+        }
+        else if (info.Format.Equals("SafeTensors", StringComparison.OrdinalIgnoreCase))
+        {
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            foreach (var t in info.Tensors)
+            {
+                long absStart = info.TensorDataBaseOffset + t.DataOffset;
+                long absEnd = absStart + t.ByteLength;
+                if (absStart < info.TensorDataBaseOffset || absEnd > info.FileSizeBytes)
+                {
+                    errors.Add($"Tensor '{t.Name}' byte range [{absStart}..{absEnd}] exceeds file size {info.FileSizeBytes}.");
+                    continue;
+                }
+
+                byte[] raw = new byte[t.ByteLength];
+                fs.Position = absStart;
+                fs.ReadExactly(raw);
+
+                float[] vals = ScalarMath.DecodeToFloat32(raw, t.DType);
+                var stat = ComputeFloatStats(t.Name, t.DType, t.Shape, vals);
+                tensorStats.Add(stat);
+                totalNans += stat.NanCount;
+                totalInfs += stat.InfCount;
+                if (stat.AllZero && t.Shape.Length > 1) zeroTensors++;
+            }
+            checks.Add($"Verified all {tensorStats.Count} SafeTensors payloads within file bounds.");
+        }
+        else if (info.Format.StartsWith("GGUF", StringComparison.OrdinalIgnoreCase))
+        {
+            long alignment = info.Metadata.TryGetValue("general.alignment", out var alStr) && long.TryParse(alStr, out long alVal) && alVal > 0
+                ? alVal
+                : 32L;
+            long baseAligned = ((info.TensorDataBaseOffset + alignment - 1) / alignment) * alignment;
+
+            if (info.Metadata.TryGetValue("general.architecture", out var arch) && arch == "haven_voice")
+                checks.Add("GGUF architecture key 'general.architecture=haven_voice' verified.");
+            else
+                warnings.Add($"Unexpected GGUF general.architecture='{info.Metadata.GetValueOrDefault("general.architecture", "")}'.");
+
+            using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            int q8Count = 0;
+            foreach (var t in info.Tensors)
+            {
+                if (t.DataOffset % alignment != 0)
+                    errors.Add($"GGUF tensor '{t.Name}' offset {t.DataOffset} is not {alignment}-byte aligned.");
+
+                long absStart = baseAligned + t.DataOffset;
+                long absEnd = absStart + t.ByteLength;
+                if (absStart < baseAligned || absEnd > info.FileSizeBytes)
+                {
+                    errors.Add($"GGUF tensor '{t.Name}' byte range [{absStart}..{absEnd}] exceeds file size {info.FileSizeBytes}.");
+                    continue;
+                }
+
+                byte[] raw = new byte[t.ByteLength];
+                fs.Position = absStart;
+                fs.ReadExactly(raw);
+
+                long elems = 1;
+                foreach (int d in t.Shape) elems *= Math.Max(1, d);
+                float[] vals = t.DType == "Q8_0"
+                    ? ScalarMath.DequantizeQ8_0(raw, (int)elems)
+                    : ScalarMath.DecodeToFloat32(raw, t.DType);
+                if (t.DType == "Q8_0") q8Count++;
+
+                var stat = ComputeFloatStats(t.Name, t.DType, t.Shape, vals);
+                tensorStats.Add(stat);
+                totalNans += stat.NanCount;
+                totalInfs += stat.InfCount;
+                if (stat.AllZero && t.Shape.Length > 1) zeroTensors++;
+            }
+            checks.Add($"Verified all {tensorStats.Count} GGUF v3 tensors ({q8Count} Q8_0 dequantized cleanly, {alignment}-byte aligned).");
+        }
+
+        if (totalNans > 0) errors.Add($"Detected {totalNans} NaN weight value(s) — model weights are corrupted.");
+        if (totalInfs > 0) errors.Add($"Detected {totalInfs} Infinite weight value(s) — model weights overflowed.");
+        if (totalNans == 0 && totalInfs == 0 && tensorStats.Count > 0)
+            checks.Add($"Zero NaN / Inf values across all {tensorStats.Sum(s => s.Elements):N0} scanned weight elements.");
+        if (zeroTensors > 0)
+            warnings.Add($"{zeroTensors} multi-dimensional weight tensor(s) are all-zero.");
+
+        bool passed = errors.Count == 0 && tensorStats.Count > 0;
+        return new VoiceModelVerificationReport(
+            info.FilePath,
+            info.Format,
+            info.FileSizeBytes,
+            info.Sha256,
+            passed,
+            tensorStats.Count,
+            info.TotalParameters,
+            totalNans,
+            totalInfs,
+            zeroTensors,
+            hasG2p,
+            info.Speakers,
+            checks,
+            warnings,
+            errors,
+            tensorStats);
+    }
+
+    private static VerifiedTensorStat ComputeFloatStats(string name, string dtype, int[] shape, ReadOnlySpan<float> vals)
+    {
+        float min = float.PositiveInfinity;
+        float max = float.NegativeInfinity;
+        double sumSq = 0.0;
+        int nans = 0;
+        int infs = 0;
+        bool anyNonZero = false;
+
+        for (int i = 0; i < vals.Length; i++)
+        {
+            float v = vals[i];
+            if (float.IsNaN(v)) { nans++; continue; }
+            if (float.IsInfinity(v)) { infs++; continue; }
+            if (v < min) min = v;
+            if (v > max) max = v;
+            if (v != 0f) anyNonZero = true;
+            sumSq += (double)v * v;
+        }
+
+        int finite = vals.Length - nans - infs;
+        if (finite <= 0) { min = 0f; max = 0f; }
+        float rms = finite > 0 ? (float)Math.Sqrt(sumSq / finite) : 0f;
+        return new VerifiedTensorStat(name, dtype, shape, vals.Length, min, max, rms, nans, infs, !anyNonZero);
+    }
 }

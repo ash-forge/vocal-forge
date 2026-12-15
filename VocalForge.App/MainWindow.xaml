@@ -1165,6 +1165,7 @@
                                     <WrapPanel Margin="0,0,0,10">
                                         <Button x:Name="BtnPackageModel" Style="{StaticResource PrimaryButton}" Content="📦 Package SafeTensors + Export GGUF v3" Margin="0,0,8,6" Click="OnPackageModelClick" />
                                         <Button Content="🔍 Inspect Output Model" Margin="0,0,8,6" Click="OnInspectPackagedClick" />
+                                        <Button x:Name="BtnVerifyPackaged" Content="✅ Deep Verify (NaN/GGUF)" Background="#0F4C3A" BorderBrush="#10B981" Foreground="#FFFFFF" Margin="0,0,8,6" Click="OnVerifyPackagedClick" />
                                     </WrapPanel>
                                     <TextBox x:Name="PkgOutputBox" IsReadOnly="True" AcceptsReturn="True" Height="115" VerticalScrollBarVisibility="Auto" FontFamily="Consolas" FontSize="11.5" Foreground="#BAE6FD" Text="Train a voice model (or pick any .vfckpt / .safetensors) and click 'Package SafeTensors + Export GGUF v3' to create portable voice model files." />
                                 </StackPanel>

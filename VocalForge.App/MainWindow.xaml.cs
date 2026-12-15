@@ -984,6 +984,37 @@ public partial class MainWindow : Window
         }
     }
 
+    private async void OnVerifyPackagedClick(object sender, RoutedEventArgs e)
+    {
+        string target = !string.IsNullOrWhiteSpace(PkgOutGgufBox.Text) && File.Exists(PkgOutGgufBox.Text.Trim())
+            ? PkgOutGgufBox.Text.Trim()
+            : (!string.IsNullOrWhiteSpace(PkgOutStBox.Text) && File.Exists(PkgOutStBox.Text.Trim())
+                ? PkgOutStBox.Text.Trim()
+                : PkgInputBox.Text.Trim());
+
+        if (string.IsNullOrWhiteSpace(target) || !File.Exists(target))
+        {
+            PkgOutputBox.Text = "Select or package a valid .gguf, .safetensors, or .vfckpt model first.";
+            return;
+        }
+
+        BtnVerifyPackaged.IsEnabled = false;
+        PkgOutputBox.Text = $"Running deep binary & zero-NaN weight scan on '{Path.GetFileName(target)}'...";
+        try
+        {
+            var report = await Task.Run(() => VocalCheckpointInspector.VerifyBundle(target));
+            PkgOutputBox.Text = JsonSerializer.Serialize(report, PrettyJson);
+        }
+        catch (Exception ex)
+        {
+            PkgOutputBox.Text = $"Verify error: {ex.Message}";
+        }
+        finally
+        {
+            BtnVerifyPackaged.IsEnabled = true;
+        }
+    }
+
     private void OnBrowseTrainData(object sender, RoutedEventArgs e)
     {
         var dlg = new OpenFolderDialog { Title = "Select Curated Dataset Folder (manifest.jsonl)" };

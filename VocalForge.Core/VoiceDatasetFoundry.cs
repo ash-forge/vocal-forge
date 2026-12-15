@@ -548,6 +548,165 @@ public static class VoiceDatasetFoundry
         fs.Write(zeroBlock);
     }
 
+    public static List<DatasetManifestEntry> LoadManifestEntries(string datasetDir)
+    {
+        if (string.IsNullOrWhiteSpace(datasetDir))
+            throw new ArgumentException("Dataset directory is required.", nameof(datasetDir));
+
+        string fullDir = Path.GetFullPath(datasetDir);
+        string manifestPath = Path.Combine(fullDir, "manifest.jsonl");
+        if (!File.Exists(manifestPath))
+            throw new FileNotFoundException("manifest.jsonl not found in dataset directory.", manifestPath);
+
+        var list = new List<DatasetManifestEntry>();
+        foreach (string line in File.ReadLines(manifestPath))
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+            var entry = JsonSerializer.Deserialize<DatasetManifestEntry>(line);
+            if (entry != null) list.Add(entry);
+        }
+        return list;
+    }
+
+    public static string? ResolveSafeClipPath(string datasetDir, string utteranceId)
+    {
+        if (string.IsNullOrWhiteSpace(datasetDir) || string.IsNullOrWhiteSpace(utteranceId))
+            return null;
+
+        string fullDir = Path.GetFullPath(datasetDir);
+        string dirPrefix = fullDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var entries = LoadManifestEntries(fullDir);
+        var match = entries.FirstOrDefault(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
+        if (match == null || string.IsNullOrWhiteSpace(match.AudioRelativePath))
+            return null;
+
+        string candidate = Path.GetFullPath(Path.Combine(fullDir, match.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar)));
+        if (!candidate.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+            return null;
+        return File.Exists(candidate) ? candidate : null;
+    }
+
+    public static DatasetManifestEntry UpdateManifestEntry(
+        string datasetDir,
+        string utteranceId,
+        string newTranscript,
+        string? newSpeakerId = null)
+    {
+        string fullDir = Path.GetFullPath(datasetDir);
+        var entries = LoadManifestEntries(fullDir);
+        int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
+        if (idx < 0)
+            throw new KeyNotFoundException($"Utterance '{utteranceId}' not found in manifest.jsonl.");
+
+        var cur = entries[idx];
+        string cleanTranscript = (newTranscript ?? "").Trim();
+        string cleanSpeaker = !string.IsNullOrWhiteSpace(newSpeakerId)
+            ? SanitizeStem(newSpeakerId.Trim())
+            : cur.SpeakerId;
+
+        var (phonemes, tokenIds) = string.IsNullOrWhiteSpace(cleanTranscript)
+            ? ("<bos> <unk> <eos>", new[] { 1, 3, 2 })
+            : CleanRoomG2p.Encode(cleanTranscript);
+
+        string source = string.IsNullOrWhiteSpace(cleanTranscript) ? "needs_review" : "verified";
+        var updated = cur with
+        {
+            Transcript = cleanTranscript,
+            Phonemes = phonemes,
+            TokenIds = tokenIds,
+            SpeakerId = cleanSpeaker,
+            TranscriptSource = source
+        };
+
+        entries[idx] = updated;
+        WriteManifestAtomic(fullDir, entries);
+        return updated;
+    }
+
+    public static bool DeleteManifestEntry(string datasetDir, string utteranceId, bool deleteAudioFile = true)
+    {
+        string fullDir = Path.GetFullPath(datasetDir);
+        string dirPrefix = fullDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
+        var entries = LoadManifestEntries(fullDir);
+        int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
+        if (idx < 0) return false;
+
+        var removed = entries[idx];
+        entries.RemoveAt(idx);
+        WriteManifestAtomic(fullDir, entries);
+
+        if (deleteAudioFile && !string.IsNullOrWhiteSpace(removed.AudioRelativePath))
+        {
+            try
+            {
+                string wavPath = Path.GetFullPath(Path.Combine(fullDir, removed.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                if (wavPath.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(wavPath))
+                    File.Delete(wavPath);
+            }
+            catch { }
+        }
+        return true;
+    }
+
+    public static DatasetRepackReport RepackDatasetTar(string datasetDir, Action<string>? log = null)
+    {
+        string fullDir = Path.GetFullPath(datasetDir);
+        var entries = LoadManifestEntries(fullDir);
+        var valid = new List<DatasetManifestEntry>(entries.Count);
+        foreach (var e in entries)
+        {
+            string fullWav = Path.Combine(fullDir, e.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar));
+            if (File.Exists(fullWav))
+                valid.Add(e);
+        }
+
+        if (valid.Count != entries.Count)
+            WriteManifestAtomic(fullDir, valid);
+
+        File.WriteAllText(Path.Combine(fullDir, "vocab.json"), CleanRoomG2p.ExportVocabJson(), Encoding.UTF8);
+
+        string tarPath = Path.Combine(fullDir, "dataset-000000.tar");
+        string tmpTar = $"{tarPath}.tmp.{Guid.NewGuid():N}";
+        try
+        {
+            WriteUstarTarShard(fullDir, valid, tmpTar);
+            File.Move(tmpTar, tarPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpTar)) File.Delete(tmpTar); } catch { }
+            throw;
+        }
+
+        int needsReview = valid.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
+        int verified = valid.Count - needsReview;
+        double totalMin = valid.Sum(e => e.DurationSeconds) / 60.0;
+        long tarBytes = new FileInfo(tarPath).Length;
+        log?.Invoke($"Repacked {valid.Count} clip(s) ({verified} transcribed, {needsReview} needs_review, {totalMin:F2} min) -> {tarPath} ({tarBytes / 1024.0:F1} KB)");
+
+        return new DatasetRepackReport(fullDir, valid.Count, verified, needsReview, totalMin, tarPath, tarBytes);
+    }
+
+    private static void WriteManifestAtomic(string datasetDir, IReadOnlyList<DatasetManifestEntry> entries)
+    {
+        string manifestPath = Path.Combine(datasetDir, "manifest.jsonl");
+        string tmpPath = $"{manifestPath}.tmp.{Guid.NewGuid():N}";
+        try
+        {
+            using (var sw = new StreamWriter(tmpPath, false, Encoding.UTF8))
+            {
+                foreach (var e in entries)
+                    sw.WriteLine(JsonSerializer.Serialize(e));
+            }
+            File.Move(tmpPath, manifestPath, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
+        }
+    }
+
     private static void WriteTarEntry(Stream dst, string name, byte[] payload)
     {
         byte[] header = new byte[512];

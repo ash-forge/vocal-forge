@@ -46,6 +46,8 @@ public static class TestRunner
             RunTest("ProjectInitAndNeuralVocoderKernelEmit", () => TestProjectInitAndNeuralVocoder(tempRoot));
             RunTest("VoiceModelPackagerSafeTensorsGgufAndApi", () => TestVoiceModelPackagerAndApiAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("TimestampFilenameHygieneAndTpuKernelSafety", () => TestTimestampFilenameHygieneAndKernelSafety(tempRoot));
+            RunTest("DatasetReviewEditDeleteRepackAndApi", () => TestDatasetReviewAndRepackApiAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("DeepModelBundleVerifierValidAndNanDetection", () => TestDeepModelVerifierAsync(tempRoot).GetAwaiter().GetResult());
         }
         finally
         {
@@ -907,6 +909,137 @@ public static class TestRunner
         Assert(py.Contains("contextlib.nullcontext()"), "Kernel should use nullcontext when autocast disabled");
         Assert(py.Contains("torch.hann_window(n_fft, device=pred.device, dtype=torch.float32)"), "STFT window must match pred.float() dtype");
         Assert(py.Contains("vocab_max = max(1, CFG[\"vocab_size\"] - 1)"), "Kernel should clamp token IDs safely");
+    }
+
+    private static async Task TestDatasetReviewAndRepackApiAsync(string tempRoot)
+    {
+        string rawDir = Path.Combine(tempRoot, "rev_raw", "daniel");
+        string curDir = Path.Combine(tempRoot, "rev_curated");
+        Directory.CreateDirectory(rawDir);
+
+        NativeWavCodec.WriteWavPcm16(Path.Combine(rawDir, "2026_12_15_11_00_01.wav"), SynthesizeHarmonicTone(24000, 1.8, 200f), 24000);
+        NativeWavCodec.WriteWavPcm16(Path.Combine(rawDir, "2026_12_15_11_00_02.wav"), SynthesizeHarmonicTone(24000, 1.9, 235f), 24000);
+
+        var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.HavenVoice);
+        var buildRep = VoiceDatasetFoundry.BuildDataset(rawDir, curDir, cfg, packTarShard: true);
+        Assert(buildRep.SegmentsExported == 2 && buildRep.NeedsReviewCount == 2, "Expected 2 needs_review clips");
+
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        // 1. Load manifest via REST
+        using var mResp = await http.PostAsync("/api/dataset/manifest", new StringContent(
+            JsonSerializer.Serialize(new { dataset_dir = curDir, filter = "needs_review" }),
+            Encoding.UTF8, "application/json"));
+        mResp.EnsureSuccessStatusCode();
+        using var mDoc = JsonDocument.Parse(await mResp.Content.ReadAsStringAsync());
+        Assert(mDoc.RootElement.GetProperty("total").GetInt32() == 2, "Expected 2 total clips in manifest API");
+        string firstId = mDoc.RootElement.GetProperty("entries")[0].GetProperty("UtteranceId").GetString()!;
+        string secondId = mDoc.RootElement.GetProperty("entries")[1].GetProperty("UtteranceId").GetString()!;
+
+        // 2. Stream WAV clip directly
+        using var clipResp = await http.GetAsync($"/api/dataset/clip?dir={Uri.EscapeDataString(curDir)}&id={Uri.EscapeDataString(firstId)}");
+        clipResp.EnsureSuccessStatusCode();
+        byte[] clipBytes = await clipResp.Content.ReadAsByteArrayAsync();
+        Assert(clipBytes.Length > 4000 && clipBytes[0] == (byte)'R' && clipBytes[1] == (byte)'I', "Expected valid RIFF WAV bytes from /api/dataset/clip");
+
+        // 3. Edit transcript & verify live G2P re-encoding
+        using var updResp = await http.PostAsync("/api/dataset/entry/update", new StringContent(
+            JsonSerializer.Serialize(new { dataset_dir = curDir, utterance_id = firstId, transcript = "Music of the night.", speaker_id = "daniel_lead" }),
+            Encoding.UTF8, "application/json"));
+        updResp.EnsureSuccessStatusCode();
+        using var updDoc = JsonDocument.Parse(await updResp.Content.ReadAsStringAsync());
+        var updEntry = updDoc.RootElement.GetProperty("entry");
+        Assert(updEntry.GetProperty("TranscriptSource").GetString() == "verified", "Updated entry should be marked verified");
+        Assert(updEntry.GetProperty("SpeakerId").GetString() == "daniel_lead", "Updated speaker should persist");
+        Assert(updEntry.GetProperty("TokenIds").GetArrayLength() > 4, "Updated transcript should produce real G2P tokens");
+
+        // 4. Delete noisy second clip
+        using var delResp = await http.PostAsync("/api/dataset/entry/delete", new StringContent(
+            JsonSerializer.Serialize(new { dataset_dir = curDir, utterance_id = secondId }),
+            Encoding.UTF8, "application/json"));
+        delResp.EnsureSuccessStatusCode();
+        Assert(VoiceDatasetFoundry.ResolveSafeClipPath(curDir, secondId) == null, "Deleted clip should no longer resolve");
+
+        // 5. Repack POSIX .tar shard
+        using var repResp = await http.PostAsync("/api/dataset/repack", new StringContent(
+            JsonSerializer.Serialize(new { dataset_dir = curDir }),
+            Encoding.UTF8, "application/json"));
+        repResp.EnsureSuccessStatusCode();
+        using var repDoc = JsonDocument.Parse(await repResp.Content.ReadAsStringAsync());
+        var repObj = repDoc.RootElement.GetProperty("report");
+        Assert(repObj.GetProperty("SegmentsPacked").GetInt32() == 1, "Expected 1 segment packed after delete");
+        Assert(repObj.GetProperty("VerifiedCount").GetInt32() == 1, "Expected 1 verified clip after edit");
+        Assert(repObj.GetProperty("NeedsReviewCount").GetInt32() == 0, "Expected 0 needs_review clips after edit+delete");
+        Assert(repObj.GetProperty("TarBytes").GetInt64() > 4096, "Repacked .tar should be non-empty");
+    }
+
+    private static async Task TestDeepModelVerifierAsync(string tempRoot)
+    {
+        string verRoot = Path.Combine(tempRoot, "verify_test");
+        string rawDir = Path.Combine(verRoot, "raw");
+        string curDir = Path.Combine(verRoot, "curated");
+        string outDir = Path.Combine(verRoot, "out");
+        Directory.CreateDirectory(verRoot);
+
+        VocalDspProfiler.GenerateSyntheticDemoCorpus(rawDir);
+        var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.TinyFlow);
+        cfg.MinClipSec = 0.8f;
+        var rep = VoiceDatasetFoundry.BuildDataset(rawDir, curDir, cfg, packTarShard: false);
+        var samples = VocalForgeApiServer.LoadTrainingSamplesFromManifest(curDir, rep.ManifestJsonlPath);
+        var trainer = new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 24, hiddenDim: 64, melBins: 80);
+        var trainSum = trainer.TrainOnSamples(samples, outDir, steps: 6, learningRate: 2e-3f);
+
+        string bundleSt = Path.Combine(outDir, "verified_bundle.safetensors");
+        string bundleGguf = Path.Combine(outDir, "verified_bundle_q8.gguf");
+        VoiceModelPackager.PackageModel(new VoicePackageOptions
+        {
+            InputCheckpointPath = trainSum.CheckpointPath,
+            OutputSafeTensorsPath = bundleSt,
+            OutputGgufPath = bundleGguf,
+            ModelName = "verified_voice",
+            TargetPrecision = "BF16",
+            GgufQuant = GgufQuantType.Q8_0
+        });
+
+        // 1. Verify .vfckpt, SafeTensors, and Q8_0 GGUF all PASS with 0 NaN/Inf
+        var vfRep = VocalCheckpointInspector.VerifyBundle(trainSum.CheckpointPath);
+        Assert(vfRep.Passed && vfRep.TotalNanCount == 0 && vfRep.TotalInfCount == 0, "Expected .vfckpt verification to pass");
+
+        var stRep = VocalCheckpointInspector.VerifyBundle(bundleSt);
+        Assert(stRep.Passed && stRep.HasEmbeddedG2pVocab && stRep.TotalNanCount == 0, "Expected SafeTensors bundle verification to pass");
+
+        var ggufRep = VocalCheckpointInspector.VerifyBundle(bundleGguf);
+        Assert(ggufRep.Passed && ggufRep.HasEmbeddedG2pVocab && ggufRep.TotalNanCount == 0 && ggufRep.TensorStats.Any(t => t.DType == "Q8_0"),
+            "Expected Q8_0 GGUF v3 verification to pass");
+
+        // 2. Negative test: inject a NaN weight into a SafeTensors file and confirm VerifyBundle & /api/verify catch it
+        string badSt = Path.Combine(outDir, "nan_corrupted.safetensors");
+        WriteDummySafeTensors(badSt, ("bad.weight", [4, 4]));
+        byte[] badBytes = File.ReadAllBytes(badSt);
+        // Overwrite the final 4 bytes (last F32 weight) with quiet NaN
+        BinaryPrimitives.WriteSingleLittleEndian(badBytes.AsSpan(badBytes.Length - 4, 4), float.NaN);
+        File.WriteAllBytes(badSt, badBytes);
+
+        var badRep = VocalCheckpointInspector.VerifyBundle(badSt);
+        Assert(!badRep.Passed && badRep.TotalNanCount == 1, $"Expected NaN detection to fail verification (Passed={badRep.Passed}, NaN={badRep.TotalNanCount})");
+
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, verRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        using var okResp = await http.PostAsync("/api/verify", new StringContent(
+            JsonSerializer.Serialize(new { path = bundleGguf }), Encoding.UTF8, "application/json"));
+        okResp.EnsureSuccessStatusCode();
+        using var okDoc = JsonDocument.Parse(await okResp.Content.ReadAsStringAsync());
+        Assert(okDoc.RootElement.GetProperty("ok").GetBoolean(), "/api/verify should pass for clean Q8_0 GGUF");
+
+        using var failResp = await http.PostAsync("/api/verify", new StringContent(
+            JsonSerializer.Serialize(new { path = badSt }), Encoding.UTF8, "application/json"));
+        failResp.EnsureSuccessStatusCode();
+        using var failDoc = JsonDocument.Parse(await failResp.Content.ReadAsStringAsync());
+        Assert(!failDoc.RootElement.GetProperty("ok").GetBoolean(), "/api/verify should return ok=false for NaN-corrupted SafeTensors");
     }
 
     private static void WriteDummySafeTensors(string path, params (string Name, int[] Shape)[] specs)
