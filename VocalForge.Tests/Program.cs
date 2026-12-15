@@ -45,6 +45,7 @@ public static class TestRunner
             RunTest("AcousticReferenceVoiceMatcherAndApi", () => TestReferenceVoiceMatcherAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("ProjectInitAndNeuralVocoderKernelEmit", () => TestProjectInitAndNeuralVocoder(tempRoot));
             RunTest("VoiceModelPackagerSafeTensorsGgufAndApi", () => TestVoiceModelPackagerAndApiAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("TimestampFilenameHygieneAndTpuKernelSafety", () => TestTimestampFilenameHygieneAndKernelSafety(tempRoot));
         }
         finally
         {
@@ -869,6 +870,43 @@ public static class TestRunner
         VocalCheckpointInfo directInfo = VocalCheckpointInspector.Inspect(apiDirectGguf);
         Assert(directInfo.Format == "GGUF v3" && directInfo.Tensors.All(t => t.DType == "F16"),
             "/api/export-gguf F16 output verification failed");
+    }
+
+    private static void TestTimestampFilenameHygieneAndKernelSafety(string tempRoot)
+    {
+        string rawDir = Path.Combine(tempRoot, "ts_raw", "daniel");
+        string curDir = Path.Combine(tempRoot, "ts_curated");
+        string outDir = Path.Combine(tempRoot, "ts_out");
+        Directory.CreateDirectory(rawDir);
+
+        // Save a voice-memo-style timestamped file with NO .txt sidecar
+        float[] tone = SynthesizeHarmonicTone(24000, 2.0, 210f);
+        NativeWavCodec.WriteWavPcm16(Path.Combine(rawDir, "2026_12_13_20_36_53.wav"), tone, 24000);
+
+        var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.HavenVoice);
+        DatasetBuildReport report = VoiceDatasetFoundry.BuildDataset(rawDir, curDir, cfg, packTarShard: false);
+
+        Assert(report.SegmentsExported == 1, $"Expected 1 segment, got {report.SegmentsExported}");
+        Assert(report.NeedsReviewCount == 1, $"Expected NeedsReviewCount=1 for timestamp filename, got {report.NeedsReviewCount}");
+
+        string line = File.ReadLines(report.ManifestJsonlPath).First();
+        using var doc = JsonDocument.Parse(line);
+        string transcript = doc.RootElement.GetProperty("Transcript").GetString() ?? "unexpected";
+        string source = doc.RootElement.GetProperty("TranscriptSource").GetString() ?? "";
+        string phonemes = doc.RootElement.GetProperty("Phonemes").GetString() ?? "";
+
+        Assert(transcript == "", $"Timestamp filename must not be turned into spoken words, got '{transcript}'");
+        Assert(source == "needs_review", $"Expected TranscriptSource='needs_review', got '{source}'");
+        Assert(phonemes == "<bos> <unk> <eos>", $"Expected '<bos> <unk> <eos>', got '{phonemes}'");
+
+        // Verify emitted CUDA/TPU training kernel uses safe autocast + FP32 STFT window + token clamping
+        string kernelPath = VocalBlueprint.EmitTrainingKernel(cfg, curDir, outDir);
+        string py = File.ReadAllText(kernelPath);
+        Assert(py.Contains("import contextlib"), "Kernel should import contextlib");
+        Assert(py.Contains("device_type=\"xla\""), "Kernel should enable TPU XLA BF16 autocast");
+        Assert(py.Contains("contextlib.nullcontext()"), "Kernel should use nullcontext when autocast disabled");
+        Assert(py.Contains("torch.hann_window(n_fft, device=pred.device, dtype=torch.float32)"), "STFT window must match pred.float() dtype");
+        Assert(py.Contains("vocab_max = max(1, CFG[\"vocab_size\"] - 1)"), "Kernel should clamp token IDs safely");
     }
 
     private static void WriteDummySafeTensors(string path, params (string Name, int[] Shape)[] specs)

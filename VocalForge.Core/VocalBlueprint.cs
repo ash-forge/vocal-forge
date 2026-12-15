@@ -168,6 +168,7 @@ public static class VocalBlueprint
 # Target Architecture: {{cfg.Architecture}} | SampleRate={{cfg.SampleRate}}Hz | MelBins={{cfg.MelBins}}
 
 import argparse
+import contextlib
 import copy
 import json
 import math
@@ -252,6 +253,9 @@ class VocalManifestDataset(Dataset):
                 if spk not in self.speakers:
                     self.speakers[spk] = len(self.speakers)
                 self.entries.append(rec)
+        self.needs_review_count = sum(1 for r in self.entries if r.get("TranscriptSource") == "needs_review")
+        if self.entries and self.needs_review_count > 0:
+            print(f"[VocalForge Warning] {self.needs_review_count}/{len(self.entries)} clip(s) are marked 'needs_review' without verified transcripts. Add .txt sidecars or Whisper ASR before production training.")
         self.mel_bank = build_mel_filterbank(CFG["sample_rate"], CFG["fft_size"], CFG["mel_bins"])
         self.hann = torch.hann_window(CFG["fft_size"])
 
@@ -267,7 +271,9 @@ class VocalManifestDataset(Dataset):
         mel = torch.log(torch.clamp(self.mel_bank @ mag, min=1e-5)).transpose(0, 1)  # [T, MelBins]
         if mel.size(0) > self.max_frames:
             mel = mel[: self.max_frames]
-        tokens = torch.tensor(rec.get("TokenIds", [1, 2]), dtype=torch.long)
+        raw_toks = rec.get("TokenIds") or [1, 3, 2]
+        vocab_max = max(1, CFG["vocab_size"] - 1)
+        tokens = torch.tensor([min(max(0, int(t)), vocab_max) for t in raw_toks], dtype=torch.long)
         spk_id = self.speakers.get(rec.get("SpeakerId", "default") or "default", 0)
         f0 = float(rec.get("MedianF0Hz", 180.0) or 180.0)
         return mel, tokens, spk_id, f0
@@ -417,7 +423,7 @@ class HavenNeuralVocoder(nn.Module):
 def multi_res_stft_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
     loss = F.l1_loss(pred, target)
     for n_fft, hop in ((512, 128), (1024, 256)):
-        win = torch.hann_window(n_fft, device=pred.device, dtype=pred.dtype)
+        win = torch.hann_window(n_fft, device=pred.device, dtype=torch.float32)
         sp = torch.stft(pred.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
         st = torch.stft(target.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
         loss = loss + F.l1_loss(torch.log(sp.clamp(min=1e-5)), torch.log(st.clamp(min=1e-5)))
@@ -490,8 +496,13 @@ def main():
                 target_v = mels - x0
 
                 opt.zero_grad(set_to_none=True)
-                use_bf16 = device.type == "cuda" and torch.cuda.is_bf16_supported()
-                with torch.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+                if xm is not None:
+                    amp_ctx = torch.autocast(device_type="xla", dtype=torch.bfloat16)
+                elif device.type == "cuda" and torch.cuda.is_bf16_supported():
+                    amp_ctx = torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+                else:
+                    amp_ctx = contextlib.nullcontext()
+                with amp_ctx:
                     pred_v = model(xt, t, toks, spks, f0s)
                     sq_err = ((pred_v - target_v) ** 2).mean(dim=-1) * mel_mask
                     loss = sq_err.sum() / mel_mask.sum().clamp(min=1.0)

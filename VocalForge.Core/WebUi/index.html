@@ -298,7 +298,7 @@
         <input id="wav-file-input" type="file" accept=".wav,.m4a,.mp3,.flac,.ogg,.opus,.aac,audio/*" style="display:none;" />
       </div>
       <div class="row">
-        <div class="field"><label>Or audit a local audio path on host (.wav, .m4a, .mp3, .flac, .ogg)</label><input id="audit-path" placeholder="D:\daniel-vocials\sample.m4a" /></div>
+        <div class="field"><label>Or audit a local audio path on host (.wav, .m4a, .mp3, .flac, .ogg)</label><input id="audit-path" placeholder="C:\models\my_voice\raw_audio\sample.m4a" /></div>
         <button class="btn btn-primary" id="btn-audit-path" style="align-self:flex-end;">Analyze Audio</button>
       </div>
       <div id="audit-badges" class="row" style="margin-top:14px;"></div>
@@ -374,7 +374,7 @@
       <div class="card">
         <h3>Live Flow-Matching Loss Curve (2-Layer Residual + CFG + AdamW)</h3>
         <canvas id="loss-canvas" width="600" height="220"></canvas>
-        <pre id="tr-log" style="max-height:150px;">Start a native training run (or click Quick Demo Train) to stream live Flow-Loss telemetry.</pre>
+        <pre id="tr-log" style="max-height:150px;white-space:pre-wrap;word-break:break-word;">Start a native training run (or click Pipeline Smoke Train) to stream live Flow-Loss telemetry.</pre>
       </div>
     </div>
 
@@ -499,7 +499,7 @@
         <div class="row" style="margin-bottom:8px;">
           <div class="field" style="flex:2;">
             <label>🎯 Acoustic Voice Matcher — Reference Audio Path (.wav, .m4a, .mp3, .flac, .ogg)</label>
-            <input id="bl-ref-path" placeholder="D:\daniel-vocials\2026_12_13_20_43_00.m4a" />
+            <input id="bl-ref-path" placeholder="C:\models\my_voice\raw_audio\reference_voice.m4a" />
           </div>
           <div class="field" style="max-width:140px;">
             <label>Register Filter</label>

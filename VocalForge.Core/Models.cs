@@ -122,7 +122,8 @@ public sealed record DatasetBuildReport(
     string ManifestJsonlPath,
     string? TarShardPath,
     IReadOnlyList<string>? SpeakersDiscovered = null,
-    IReadOnlyList<RejectedAudioRecord>? Rejections = null);
+    IReadOnlyList<RejectedAudioRecord>? Rejections = null,
+    int NeedsReviewCount = 0);
 
 public sealed class DatasetCurateOptions
 {

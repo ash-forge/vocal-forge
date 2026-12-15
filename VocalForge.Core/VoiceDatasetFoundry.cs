@@ -6,6 +6,7 @@ using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace VocalForge.Core;
 
@@ -261,10 +262,12 @@ public static class VoiceDatasetFoundry
                         }
                         else
                         {
+                            if (baseSource is "filename" or "needs_review")
+                                segTranscript = "";
                             transcriptSource = "needs_review";
                         }
                     }
-                    else if (baseSource == "filename" && (!string.IsNullOrWhiteSpace(options.TranscribeEndpointUrl) || !string.IsNullOrWhiteSpace(options.WhisperCliPath)))
+                    else if (baseSource is "filename" or "needs_review" && (!string.IsNullOrWhiteSpace(options.TranscribeEndpointUrl) || !string.IsNullOrWhiteSpace(options.WhisperCliPath)))
                     {
                         string? asrText = TryAutoTranscribe(fullOutPath, options, ct);
                         if (!string.IsNullOrWhiteSpace(asrText))
@@ -275,7 +278,9 @@ public static class VoiceDatasetFoundry
                     }
 
                     var (f0, voicedRatio) = VocalDspProfiler.EstimatePitchAutocorr(norm, config.SampleRate);
-                    var (phonemes, tokenIds) = CleanRoomG2p.Encode(segTranscript);
+                    var (phonemes, tokenIds) = string.IsNullOrWhiteSpace(segTranscript)
+                        ? ("<bos> <unk> <eos>", new[] { 1, 3, 2 })
+                        : CleanRoomG2p.Encode(segTranscript);
 
                     speakersFound.Add(speakerId);
                     entries.Add(new DatasetManifestEntry(
@@ -321,7 +326,10 @@ public static class VoiceDatasetFoundry
         }
 
         var speakerList = speakersFound.OrderBy(s => s, StringComparer.OrdinalIgnoreCase).ToList();
+        int needsReviewCount = entries.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
         log?.Invoke($"Curated {entries.Count} clip(s) across {Math.Max(1, speakerList.Count)} speaker(s) ({totalDuration / 60.0:F2} min), {duplicateSkipped} duplicate(s), {rejections.Count} rejected.");
+        if (needsReviewCount > 0)
+            log?.Invoke($"Note: {needsReviewCount}/{entries.Count} clip(s) need real transcripts ('needs_review'). Add .txt sidecars, record via Mic Capture prompts, or pass --transcribe-url / --whisper-cli before neural training.");
 
         return new DatasetBuildReport(
             sourceDir,
@@ -334,7 +342,8 @@ public static class VoiceDatasetFoundry
             manifestPath,
             shardPath,
             speakerList,
-            rejections);
+            rejections,
+            needsReviewCount);
     }
 
     private static string InferSpeakerId(string filePath, string fullSourceRoot, string? explicitDefault)
@@ -472,6 +481,23 @@ public static class VoiceDatasetFoundry
         return results;
     }
 
+    private static readonly Regex GenericRecorderStemRegex = new(
+        @"^(?:rec|recording|clip|audio|voice|memo|take|track|sample|utt|seg|file|img|vid|m4a|wav)[_\-\s]*\d+(?:[_\-\s]*\d+)*$",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static bool IsNonLinguisticFilename(string stem)
+    {
+        if (string.IsNullOrWhiteSpace(stem)) return true;
+        bool hasLetter = false;
+        foreach (char c in stem)
+        {
+            if (char.IsLetter(c)) { hasLetter = true; break; }
+        }
+        // Pure timestamps / dates / numeric IDs (e.g. 2026_12_13_20_36_53) are never real spoken transcripts
+        if (!hasLetter) return true;
+        return GenericRecorderStemRegex.IsMatch(stem.Trim());
+    }
+
     private static (string Transcript, string Source) LoadTranscriptOrFilename(string wavPath)
     {
         string dir = Path.GetDirectoryName(wavPath) ?? ".";
@@ -485,6 +511,8 @@ public static class VoiceDatasetFoundry
                 if (!string.IsNullOrWhiteSpace(txt)) return (txt, "sidecar");
             }
         }
+        if (IsNonLinguisticFilename(stem))
+            return ("", "needs_review");
         return (stem.Replace('_', ' ').Replace('-', ' ').Trim(), "filename");
     }
 
