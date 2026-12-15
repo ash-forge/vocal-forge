@@ -297,8 +297,11 @@ Utilities:
         if (!File.Exists(manifestPath))
             throw new FileNotFoundException("Dataset manifest.jsonl not found; run 'curate' first.", manifestPath);
 
+        if (!string.IsNullOrWhiteSpace(resumePath) && !File.Exists(resumePath))
+            throw new FileNotFoundException("Resume checkpoint not found.", resumePath);
+
         var corpus = VocalForgeApiServer.LoadTrainingSamplesFromManifest(dataDir, manifestPath);
-        NativeVocalTrainer trainer = !string.IsNullOrWhiteSpace(resumePath) && File.Exists(resumePath)
+        NativeVocalTrainer trainer = !string.IsNullOrWhiteSpace(resumePath)
             ? NativeVocalTrainer.LoadCheckpoint(resumePath)
             : new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, condDim: 24, hiddenDim: hiddenDim, melBins: 80);
 
@@ -325,6 +328,7 @@ Utilities:
         int optStart = args.Length >= 3 && !args[2].StartsWith("--") ? 3 : 2;
         var opts = new VocalSynthOptions();
 
+        bool explicitVocoder = false;
         for (int i = optStart; i < args.Length - 1; i++)
         {
             if (args[i] == "--frames" && int.TryParse(args[i + 1], out int f)) { opts.Frames = Math.Clamp(f, 0, 1536); i++; }
@@ -340,6 +344,7 @@ Utilities:
             else if (args[i] == "--ode-steps" && int.TryParse(args[i + 1], out int ode)) { opts.OdeSteps = Math.Clamp(ode, 2, 48); i++; }
             else if (args[i] == "--vocoder")
             {
+                explicitVocoder = true;
                 string v = args[++i].ToLowerInvariant();
                 opts.Vocoder = v switch
                 {
@@ -351,7 +356,18 @@ Utilities:
             }
         }
 
-        NativeVocalTrainer model = !ckpt.Equals("neural", StringComparison.OrdinalIgnoreCase) && File.Exists(ckpt)
+        if (!string.IsNullOrWhiteSpace(opts.ReferenceWavPath) && !File.Exists(opts.ReferenceWavPath))
+            throw new FileNotFoundException("Reference audio file not found.", opts.ReferenceWavPath);
+
+        bool isNeuralTarget = ckpt.Equals("neural", StringComparison.OrdinalIgnoreCase);
+        if (!isNeuralTarget && !File.Exists(ckpt))
+            throw new FileNotFoundException("Checkpoint file not found (pass 'neural' to use Studio Kokoro preview).", ckpt);
+
+        // When auditioning an actual trained .vfckpt without overriding --vocoder, use HarmonicPlusNoise so the trained flow weights are heard!
+        if (!isNeuralTarget && !explicitVocoder)
+            opts.Vocoder = VocoderMode.HarmonicPlusNoise;
+
+        NativeVocalTrainer model = !isNeuralTarget
             ? NativeVocalTrainer.LoadCheckpoint(ckpt)
             : new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, 24, 64, 80);
 
@@ -463,17 +479,21 @@ Utilities:
             else if (args[i] == "--open") openBrowser = true;
         }
 
-        if (host != "127.0.0.1" && host != "::1" && string.IsNullOrWhiteSpace(apiKey))
-            Console.WriteLine("[VocalForge] WARNING: Binding non-loopback address without --api-key. Pass --api-key <secret> for network deployments.");
+        if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase)) host = "127.0.0.1";
+        bool isLoopback = host is "127.0.0.1" or "::1";
+        if (!isLoopback && string.IsNullOrWhiteSpace(apiKey))
+            throw new InvalidOperationException("Security policy: binding a non-loopback address requires --api-key <secret>.");
 
         await using var server = new VocalForgeApiServer(host, port, workspace, apiKey, modelPath);
         server.Start();
-        string url = $"http://{server.BindAddress}:{server.Port}/";
+        string displayHost = server.BindAddress.Contains(':') ? $"[{server.BindAddress}]" : server.BindAddress;
+        string url = $"http://{displayHost}:{server.Port}/";
+        string browserUrl = server.BindAddress is "0.0.0.0" or "::" ? $"http://127.0.0.1:{server.Port}/" : url;
         Console.WriteLine($"Vocal Forge Headless Studio & OpenAI TTS (/v1/audio/speech) listening on {url} (Ctrl+C to stop)");
 
         if (openBrowser)
         {
-            try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); } catch { }
+            try { Process.Start(new ProcessStartInfo(browserUrl) { UseShellExecute = true }); } catch { }
         }
 
         using var stop = new ManualResetEventSlim(false);

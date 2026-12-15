@@ -33,7 +33,7 @@ Sibling creation studio alongside [`diffusion-forge`](https://github.com/ash-for
 # Launch Native Dark-Chrome WPF Desktop Studio (Windows)
 dotnet run -c Release
 
-# Build & run full verification suite (25 unit tests)
+# Build & run full verification suite (28 unit tests)
 dotnet build VocalForge.slnx -c Release
 dotnet run -c Release --no-build -- test
 

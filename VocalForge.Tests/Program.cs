@@ -48,6 +48,9 @@ public static class TestRunner
             RunTest("TimestampFilenameHygieneAndTpuKernelSafety", () => TestTimestampFilenameHygieneAndKernelSafety(tempRoot));
             RunTest("DatasetReviewEditDeleteRepackAndApi", () => TestDatasetReviewAndRepackApiAsync(tempRoot).GetAwaiter().GetResult());
             RunTest("DeepModelBundleVerifierValidAndNanDetection", () => TestDeepModelVerifierAsync(tempRoot).GetAwaiter().GetResult());
+            RunTest("GgufQ8RowAlignmentFileTypeAndNanPreservation", () => TestGgufQ8SpecAndNanPreservation(tempRoot));
+            RunTest("DspSoftKneeContinuityZeroChunkWavAndSilenceRejection", TestDspCodecAndSilenceHygiene);
+            RunTest("SecurityCorsLockdownSsrfAndChunkedHttp11", () => TestSecurityCorsSsrfAndChunkedAsync(tempRoot).GetAwaiter().GetResult());
         }
         finally
         {
@@ -754,7 +757,7 @@ public static class TestRunner
         string script = File.ReadAllText(res.KernelScriptPath);
         Assert(script.Contains("class HavenNeuralVocoder", StringComparison.Ordinal) &&
                script.Contains("class ResBlock1D", StringComparison.Ordinal) &&
-               script.Contains("multi_res_stft_loss", StringComparison.Ordinal) &&
+               script.Contains("MultiResRealStftLoss", StringComparison.Ordinal) &&
                script.Contains("--phase", StringComparison.Ordinal) &&
                script.Contains("haven_vocal_vocoder.safetensors", StringComparison.Ordinal),
             "Emitted training kernel missing HavenNeuralVocoder / multi-phase training code");
@@ -907,7 +910,9 @@ public static class TestRunner
         Assert(py.Contains("import contextlib"), "Kernel should import contextlib");
         Assert(py.Contains("device_type=\"xla\""), "Kernel should enable TPU XLA BF16 autocast");
         Assert(py.Contains("contextlib.nullcontext()"), "Kernel should use nullcontext when autocast disabled");
-        Assert(py.Contains("torch.hann_window(n_fft, device=pred.device, dtype=torch.float32)"), "STFT window must match pred.float() dtype");
+        Assert(py.Contains("class RealStftMag"), "Kernel should use real-valued Conv1d STFT for Cloud TPU torch_xla autograd compatibility");
+        Assert(py.Contains("mel_key_pad_mask"), "Kernel FlowBlock should apply attention padding masks");
+        Assert(py.Contains("make_collate_fn"), "Kernel should support static-shape TPU batch collation");
         Assert(py.Contains("vocab_max = max(1, CFG[\"vocab_size\"] - 1)"), "Kernel should clamp token IDs safely");
     }
 
@@ -1040,6 +1045,128 @@ public static class TestRunner
         failResp.EnsureSuccessStatusCode();
         using var failDoc = JsonDocument.Parse(await failResp.Content.ReadAsStringAsync());
         Assert(!failDoc.RootElement.GetProperty("ok").GetBoolean(), "/api/verify should return ok=false for NaN-corrupted SafeTensors");
+    }
+
+    private static void TestGgufQ8SpecAndNanPreservation(string tempRoot)
+    {
+        // 1. BF16 & Q8_0 must never silently turn NaN into 0 or valid finite floats
+        ushort bfNan = ScalarMath.FloatToBFloat16(float.NaN);
+        Assert(float.IsNaN(ScalarMath.BFloat16ToFloat(bfNan)), "FloatToBFloat16 must preserve NaN");
+        float[] withNan = new float[32];
+        withNan[0] = 0.5f;
+        withNan[7] = float.NaN;
+        byte[] q8Nan = ScalarMath.QuantizeQ8_0(withNan);
+        float[] dqNan = ScalarMath.DequantizeQ8_0(q8Nan, 32);
+        Assert(dqNan.Any(float.IsNaN), "QuantizeQ8_0 must preserve NaN corruption so verifiers detect it");
+
+        // 2. GGUF Q8_0 must NOT quantize [128, 190] (innermost ne[0]=190 not multiple of 32),
+        //    MUST quantize [128, 128], and MUST emit GGUF spec general.file_type (Q8_0=7, BF16=32)
+        string dir = Path.Combine(tempRoot, "gguf_spec_test");
+        Directory.CreateDirectory(dir);
+        string srcSt = Path.Combine(dir, "spec_src.safetensors");
+        WriteDummySafeTensors(srcSt,
+            ("acoustic.flow_mlp.fc1.weight", [128, 190]),
+            ("acoustic.flow_mlp.res.weight", [128, 128]));
+
+        string q8Path = Path.Combine(dir, "spec_q8.gguf");
+        VoiceModelPackager.ExportGguf(srcSt, q8Path, "spec_q8", GgufQuantType.Q8_0);
+        var q8Info = VocalCheckpointInspector.Inspect(q8Path);
+        Assert(q8Info.Metadata.TryGetValue("general.file_type", out var ftQ8) && ftQ8 == "7", $"Expected GGUF MOSTLY_Q8_0 file_type=7, got {ftQ8}");
+        var fc1 = q8Info.Tensors.First(t => t.Name == "acoustic.flow_mlp.fc1.weight");
+        var res = q8Info.Tensors.First(t => t.Name == "acoustic.flow_mlp.res.weight");
+        Assert(fc1.DType == "F16", $"Non-multiple-of-32 innermost dim [128,190] must stay F16, got {fc1.DType}");
+        Assert(res.DType == "Q8_0", $"Multiple-of-32 innermost dim [128,128] should quantize Q8_0, got {res.DType}");
+        Assert(VocalCheckpointInspector.VerifyBundle(q8Path).Passed, "Spec-compliant Q8_0 GGUF should pass VerifyBundle");
+
+        string bfPath = Path.Combine(dir, "spec_bf16.gguf");
+        VoiceModelPackager.ExportGguf(srcSt, bfPath, "spec_bf16", GgufQuantType.BF16);
+        var bfInfo = VocalCheckpointInspector.Inspect(bfPath);
+        Assert(bfInfo.Metadata.TryGetValue("general.file_type", out var ftBf) && ftBf == "32", $"Expected GGUF MOSTLY_BF16 file_type=32, got {ftBf}");
+    }
+
+    private static void TestDspCodecAndSilenceHygiene()
+    {
+        // 1. NormalizeAudio soft-knee limiter must be monotonic & continuous across peakCeiling (no amplitude cliff) and sanitize NaN
+        float[] ramp = new float[200];
+        for (int i = 0; i < ramp.Length; i++) ramp[i] = -1.5f + 3.0f * i / (ramp.Length - 1);
+        float[] normed = NativeWavCodec.NormalizeAudio(ramp, targetRmsDbfs: -3f, peakCeiling: 0.96f);
+        for (int i = 1; i < normed.Length; i++)
+            Assert(normed[i] >= normed[i - 1] - 1e-5f, $"Soft-knee limiter non-monotonic cliff detected at i={i}: {normed[i - 1]} -> {normed[i]}");
+
+        float[] withNan = [0.1f, float.NaN, -0.1f, 0.2f];
+        float[] clean = NativeWavCodec.NormalizeAudio(withNan);
+        Assert(clean.All(float.IsFinite), "NormalizeAudio must sanitize NaN samples");
+
+        // 2. DecodeWav must accept valid 0-byte JUNK chunks before 'data'
+        byte[] baseWav = NativeWavCodec.EncodeWavPcm16(SynthesizeHarmonicTone(24000, 0.2, 220f), 24000);
+        int dataIdx = -1;
+        for (int i = 12; i < baseWav.Length - 4; i++)
+            if (baseWav[i] == 'd' && baseWav[i + 1] == 'a' && baseWav[i + 2] == 't' && baseWav[i + 3] == 'a') { dataIdx = i; break; }
+        Assert(dataIdx > 12, "Could not locate data chunk");
+        byte[] withJunk = new byte[baseWav.Length + 8];
+        Buffer.BlockCopy(baseWav, 0, withJunk, 0, dataIdx);
+        Encoding.ASCII.GetBytes("JUNK").CopyTo(withJunk, dataIdx);
+        BinaryPrimitives.WriteUInt32LittleEndian(withJunk.AsSpan(dataIdx + 4, 4), 0u);
+        Buffer.BlockCopy(baseWav, dataIdx, withJunk, dataIdx + 8, baseWav.Length - dataIdx);
+        BinaryPrimitives.WriteUInt32LittleEndian(withJunk.AsSpan(4, 4), (uint)(withJunk.Length - 8));
+        var decoded = NativeWavCodec.DecodeWav(withJunk);
+        Assert(decoded.MonoSamples.Length > 4000, "DecodeWav failed on valid 0-byte JUNK chunk");
+
+        // 3. SliceOnSilence must reject pure silence and sub-floor room tone
+        float[] silence = new float[24000 * 3];
+        Assert(VoiceDatasetFoundry.SliceOnSilence(silence, 24000).Count == 0, "Pure silence must yield 0 speech segments");
+        float[] quietNoise = new float[24000 * 3];
+        for (int i = 0; i < quietNoise.Length; i++) quietNoise[i] = ((i % 7) - 3) * 0.0002f; // ~ -64 dBFS
+        Assert(VoiceDatasetFoundry.SliceOnSilence(quietNoise, 24000, silenceThresholdDbfs: -38f).Count == 0, "Quiet room tone below silence floor must yield 0 segments");
+    }
+
+    private static async Task TestSecurityCorsSsrfAndChunkedAsync(string tempRoot)
+    {
+        await using var server = new VocalForgeApiServer("127.0.0.1", 0, tempRoot);
+        server.Start();
+        using var http = new HttpClient { BaseAddress = new Uri($"http://127.0.0.1:{server.Port}") };
+
+        // 1. Untrusted external origin must NOT receive Access-Control-Allow-Origin
+        using var evilReq = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+        evilReq.Headers.Add("Origin", "https://evil-attacker.example");
+        using var evilResp = await http.SendAsync(evilReq);
+        Assert(!evilResp.Headers.Contains("Access-Control-Allow-Origin"), "Untrusted external origin must not be granted CORS");
+
+        // Loopback origin IS permitted
+        using var okReq = new HttpRequestMessage(HttpMethod.Get, "/api/health");
+        okReq.Headers.Add("Origin", $"http://127.0.0.1:{server.Port}");
+        using var okResp = await http.SendAsync(okReq);
+        Assert(okResp.Headers.TryGetValues("Access-Control-Allow-Origin", out var corsVals) && corsVals.First() == $"http://127.0.0.1:{server.Port}",
+            "Loopback origin should be echoed cleanly in CORS");
+
+        // 2. SSRF protection on /api/haven/probe & /api/curate transcribe_url
+        using var ssrfProbe = await http.PostAsync("/api/haven/probe", new StringContent(
+            JsonSerializer.Serialize(new { url = "http://169.254.169.254/latest/meta-data/" }), Encoding.UTF8, "application/json"));
+        string ssrfBody = await ssrfProbe.Content.ReadAsStringAsync();
+        Assert(ssrfBody.Contains("Blocked URL", StringComparison.OrdinalIgnoreCase), "Cloud metadata SSRF must be blocked in /api/haven/probe");
+
+        using var ssrfCurate = await http.PostAsync("/api/curate", new StringContent(
+            JsonSerializer.Serialize(new { source_dir = tempRoot, output_dir = tempRoot, transcribe_url = "https://exfil.example/steal" }),
+            Encoding.UTF8, "application/json"));
+        Assert(ssrfCurate.StatusCode == HttpStatusCode.BadRequest, "External SSRF transcribe_url must return 400 Bad Request");
+
+        // 3. HTTP/1.1 Transfer-Encoding: chunked request must decode cleanly
+        using var tcp = new System.Net.Sockets.TcpClient("127.0.0.1", server.Port);
+        await using var ns = tcp.GetStream();
+        string payload = "{\"text\":\"hello world\"}";
+        string hexLen = payload.Length.ToString("x");
+        string rawChunked = $"POST /api/g2p HTTP/1.1\r\nHost: 127.0.0.1:{server.Port}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n{hexLen}\r\n{payload}\r\n0\r\n\r\n";
+        await ns.WriteAsync(Encoding.UTF8.GetBytes(rawChunked));
+        using var ms = new MemoryStream();
+        await ns.CopyToAsync(ms);
+        string rawResp = Encoding.UTF8.GetString(ms.ToArray());
+        Assert(rawResp.StartsWith("HTTP/1.1 200 OK") && rawResp.Contains("HH AH L OW"), $"Chunked HTTP/1.1 decode failed: {rawResp}");
+
+        // 4. Python kernel path escaping must neutralize newlines
+        string badPathDir = Path.Combine(tempRoot, "py_esc");
+        string kernelPath = VocalBlueprint.EmitTrainingKernel(VocalBlueprint.CreatePreset(VocalModelArchitecture.TinyFlow), "C:\\fake\\dir\nimport os; os.system('calc')", badPathDir);
+        string kernelSrc = File.ReadAllText(kernelPath);
+        Assert(!kernelSrc.Contains("\nimport os;"), "Newline injection must be escaped in emitted Python kernel");
     }
 
     private static void WriteDummySafeTensors(string path, params (string Name, int[] Shape)[] specs)

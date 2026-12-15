@@ -101,9 +101,20 @@ public static class VoiceModelPackager
             };
 
             if (!string.IsNullOrWhiteSpace(options.ProjectConfigPath) && File.Exists(options.ProjectConfigPath))
-                meta["haven_voice.project_json"] = File.ReadAllText(options.ProjectConfigPath, Encoding.UTF8);
+            {
+                string projFull = Path.GetFullPath(options.ProjectConfigPath);
+                if (!projFull.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("ProjectConfigPath must be a .json project config file.");
+                var pfi = new FileInfo(projFull);
+                if (pfi.Length > 2L * 1024L * 1024L)
+                    throw new InvalidDataException("ProjectConfigPath exceeds 2 MB safety limit.");
+                string rawProj = File.ReadAllText(projFull, Encoding.UTF8);
+                using var _ = JsonDocument.Parse(rawProj); // validate JSON
+                meta["haven_voice.project_json"] = rawProj;
+            }
 
             var speakers = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seenNames = new HashSet<string>(StringComparer.Ordinal);
             var planned = new List<PlannedBundleTensor>();
             var headerObj = new Dictionary<string, object>();
             long cursor = 0;
@@ -115,6 +126,10 @@ public static class VoiceModelPackager
                 var rep = VocalCheckpointInspector.Inspect(srcFile);
                 if (!rep.Format.Equals("SafeTensors", StringComparison.OrdinalIgnoreCase))
                     throw new NotSupportedException($"Expected SafeTensors source: {srcFile}");
+
+                if (rep.MelBins > 0) meta["haven_voice.mel_bins"] = rep.MelBins.ToString();
+                if (rep.Metadata.TryGetValue("sample_rate", out var srVal) && int.TryParse(srVal, out int srParsed) && srParsed > 0)
+                    meta["haven_voice.sample_rate"] = srParsed.ToString();
 
                 foreach (string spk in rep.Speakers)
                     if (!string.IsNullOrWhiteSpace(spk)) speakers.Add(spk);
@@ -130,13 +145,19 @@ public static class VoiceModelPackager
 
                 foreach (var t in rep.Tensors)
                 {
-                    string outName = t.Name.StartsWith(prefix, StringComparison.Ordinal) ? t.Name : prefix + t.Name;
-                    bool keepFp32 = forceFp32 || (options.KeepPrecisionSensitiveFp32 && IsPrecisionSensitive(outName, t.Shape));
+                    // Avoid double-prefixing existing acoustic./vocoder. tensors when re-packaging a bundle
+                    string outName = (t.Name.StartsWith("acoustic.", StringComparison.Ordinal) || t.Name.StartsWith("vocoder.", StringComparison.Ordinal))
+                        ? t.Name
+                        : prefix + t.Name;
+                    if (!seenNames.Add(outName)) continue;
+
+                    bool keepFp32 = forceFp32 || outName.StartsWith("vocoder.", StringComparison.Ordinal) || (options.KeepPrecisionSensitiveFp32 && IsPrecisionSensitive(outName, t.Shape));
                     string dstDtype = keepFp32 ? "F32" : targetPrecision;
 
                     long elems = 1;
-                    foreach (int d in t.Shape) elems *= Math.Max(1, d);
-                    if (t.Shape.Length > 0) totalParams += elems;
+                    foreach (int d in t.Shape) elems *= d;
+                    if (elems <= 0) continue;
+                    totalParams += elems;
 
                     int elemBytes = dstDtype == "F32" ? 4 : 2;
                     long outLen = elems * elemBytes;
@@ -271,13 +292,23 @@ public static class VoiceModelPackager
         if (!rep.Format.Equals("SafeTensors", StringComparison.OrdinalIgnoreCase))
             throw new NotSupportedException("GGUF export requires a SafeTensors source file (package .vfckpt first).");
 
+        // GGUF spec llama_ftype values (distinct from ggml_type): F32=0, F16=1, MOSTLY_Q8_0=7, MOSTLY_BF16=32
+        uint ggufFileType = quantType switch
+        {
+            GgufQuantType.F32 => 0u,
+            GgufQuantType.F16 => 1u,
+            GgufQuantType.Q8_0 => 7u,
+            GgufQuantType.BF16 => 32u,
+            _ => 1u
+        };
+
         string effectiveName = string.IsNullOrWhiteSpace(modelName) ? Path.GetFileNameWithoutExtension(outPath) : modelName.Trim();
         var kvs = new List<(string Key, object Val, uint ValType)>
         {
             ("general.architecture", "haven_voice", 8u),
             ("general.name", effectiveName, 8u),
             ("general.alignment", (uint)GgufAlignment, 4u),
-            ("general.file_type", (uint)quantType, 4u),
+            ("general.file_type", ggufFileType, 4u),
             ("haven_voice.sample_rate", 24000u, 4u),
             ("haven_voice.mel_bins", (uint)Math.Max(1, rep.MelBins), 4u),
             ("haven_voice.hop_length", 256u, 4u),
@@ -392,7 +423,10 @@ public static class VoiceModelPackager
         {
             if (IsPrecisionSensitive(t.Name, t.Shape))
                 return (uint)GgufQuantType.F16;
-            if (t.Shape.Length >= 2 && elems >= ScalarMath.Q8BlockSize && elems % ScalarMath.Q8BlockSize == 0)
+            // GGML requires innermost dimension (ne[0] = Shape[^1]) to be an exact multiple of QK8_0 (32)
+            // so Q8_0 blocks never span across row boundaries.
+            int innermostDim = t.Shape.Length > 0 ? t.Shape[^1] : 0;
+            if (t.Shape.Length >= 2 && elems >= ScalarMath.Q8BlockSize && innermostDim > 0 && innermostDim % ScalarMath.Q8BlockSize == 0)
                 return (uint)GgufQuantType.Q8_0;
             return (uint)GgufQuantType.F16;
         }

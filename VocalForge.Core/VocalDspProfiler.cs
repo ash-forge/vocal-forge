@@ -1238,7 +1238,8 @@ public static class VocalDspProfiler
 
         for (int s = 0; s < signalLen; s++)
         {
-            double framePos = (double)s / hopLength;
+            // Align with STFT frame centers (f * hopLength + fftSize / 2) so harmonics match noiseTrack with 0ms offset
+            double framePos = Math.Clamp((s - fftSize * 0.5) / hopLength, 0.0, Math.Max(0, numFrames - 1));
             int f0Idx = Math.Clamp((int)framePos, 0, numFrames - 1);
             int f1Idx = Math.Min(numFrames - 1, f0Idx + 1);
             double frac = framePos - f0Idx;
@@ -1313,22 +1314,29 @@ public static class VocalDspProfiler
         float prevNoise = 0f;
         for (int s = 0; s < signalLen; s++)
         {
-            double fp = (double)s / hopLength;
+            double fp = Math.Clamp((s - fftSize * 0.5) / hopLength, 0.0, Math.Max(0, numFrames - 1));
             int f0 = Math.Clamp((int)fp, 0, numFrames - 1);
             int f1 = Math.Min(numFrames - 1, f0 + 1);
             float frac = (float)(fp - f0);
 
             float g = smoothGain[f0] + (smoothGain[f1] - smoothGain[f0]) * frac;
-            float v = voicedMask != null && voicedMask.Length > 0
-                ? Math.Clamp(voicedMask[Math.Min(f0, voicedMask.Length - 1)], 0f, 1f)
-                : 0.65f;
+            float v = 0.65f;
+            if (voicedMask != null && voicedMask.Length > 0)
+            {
+                float va = voicedMask[Math.Min(f0, voicedMask.Length - 1)];
+                float vb = voicedMask[Math.Min(f1, voicedMask.Length - 1)];
+                v = Math.Clamp(va + (vb - va) * frac, 0f, 1f);
+            }
 
             float nFull = noiseTrack[s];
             float nHigh = nFull - 0.82f * prevNoise; // ~2.2 kHz high-pass breath/sibilance component
             prevNoise = nFull;
 
             float harm = harmonicTrack[s] * g;
-            float noisePart = v > 0.35f ? nHigh * 0.55f + nFull * (1f - v) * 0.45f : nFull;
+            // Smooth voicing crossfade eliminates clicks at voiced/unvoiced boundaries
+            float voicedMix = Math.Clamp((v - 0.15f) / 0.45f, 0f, 1f);
+            float voicedNoise = nHigh * 0.55f + nFull * (1f - v) * 0.45f;
+            float noisePart = nFull * (1f - voicedMix) + voicedNoise * voicedMix;
             mixed[s] = harm * (0.90f * v) + noisePart * (1f - 0.55f * v);
         }
 

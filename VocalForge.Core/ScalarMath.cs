@@ -27,6 +27,8 @@ public static class ScalarMath
 
     public static ushort FloatToBFloat16(float value)
     {
+        if (float.IsNaN(value)) return 0x7FC0; // canonical quiet NaN (never wrap to ±0 or ±Inf)
+        if (float.IsInfinity(value)) return float.IsNegativeInfinity(value) ? (ushort)0xFF80 : (ushort)0x7F80;
         uint raw = BitConverter.SingleToUInt32Bits(value);
         uint roundingBias = 0x7FFFu + ((raw >> 16) & 1u);
         return (ushort)((raw + roundingBias) >> 16);
@@ -209,16 +211,28 @@ public static class ScalarMath
             int offset = b * blockSize;
             int count = Math.Min(blockSize, src.Length - offset);
             float maxAbs = 0f;
+            bool hasInvalid = false;
             for (int i = 0; i < count; i++)
             {
-                float a = MathF.Abs(src[offset + i]);
+                float v = src[offset + i];
+                if (float.IsNaN(v) || float.IsInfinity(v)) { hasInvalid = true; break; }
+                float a = MathF.Abs(v);
                 if (a > maxAbs) maxAbs = a;
             }
 
-            float scale = maxAbs > 0f ? maxAbs / 127f : 0f;
+            int dstOff = b * 34;
+            if (hasInvalid)
+            {
+                // Preserve corruption explicitly via FP16 quiet NaN scale (0x7E00) so downstream verifiers catch it
+                dst[dstOff] = 0x00;
+                dst[dstOff + 1] = 0x7E;
+                for (int i = 0; i < blockSize; i++) dst[dstOff + 2 + i] = 0x7F;
+                continue;
+            }
+
+            float scale = maxAbs > 0f ? MathF.Min(maxAbs / 127f, 65504f) : 0f;
             float invScale = scale > 0f ? 1f / scale : 0f;
 
-            int dstOff = b * 34;
             ushort fp16Scale = FloatToHalf(scale);
             dst[dstOff] = (byte)(fp16Scale & 0xFF);
             dst[dstOff + 1] = (byte)((fp16Scale >> 8) & 0xFF);

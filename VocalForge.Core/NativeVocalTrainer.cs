@@ -105,6 +105,18 @@ public sealed class NativeVocalTrainer
         EmaB2 = (float[])B2.Clone();
     }
 
+    public int FindSpeakerIndex(string? speakerId)
+    {
+        if (string.IsNullOrWhiteSpace(speakerId)) return 0;
+        string key = speakerId.Trim();
+        for (int i = 0; i < _speakers.Count; i++)
+        {
+            if (_speakers[i].Equals(key, StringComparison.OrdinalIgnoreCase))
+                return i;
+        }
+        return 0;
+    }
+
     public int ResolveOrRegisterSpeaker(string? speakerId, float? observedF0Hz = null)
     {
         string key = string.IsNullOrWhiteSpace(speakerId) ? "default" : speakerId.Trim();
@@ -624,7 +636,7 @@ public sealed class NativeVocalTrainer
             Frames = Math.Clamp(first.Mel.Length, 48, 128),
             OdeSteps = 12,
             GriffinLimIterations = 16,
-            Vocoder = VocoderMode.ArticulatoryHybrid
+            Vocoder = VocoderMode.HarmonicPlusNoise
         };
         var (synthWav, _, _, _) = SynthesizeFromTokens(first.RawTokens, synthOpts);
         string previewPath = Path.Combine(outputDir, "preview_synth.wav");
@@ -727,7 +739,8 @@ public sealed class NativeVocalTrainer
         cfgScale = Math.Clamp(cfgScale, 1.0f, 4.0f);
 
         var rng = new Random(seed);
-        int spkIdx = ResolveOrRegisterSpeaker(speakerId);
+        // Read-only lookup during inference prevents data races on shared cached models and avoids untrained rows
+        int spkIdx = FindSpeakerIndex(speakerId);
         float spkBaseF0 = GetSpeakerMedianF0(speakerId);
 
         var (prevTok, curTok, nextTok, prog, voicedPrior) = CleanRoomG2p.BuildFrameAlignment(tokenIds, numFrames);
@@ -806,11 +819,17 @@ public sealed class NativeVocalTrainer
 
         if (numFrames >= 3)
         {
+            float[][] smoothed = new float[numFrames][];
+            smoothed[0] = frames[0];
+            smoothed[numFrames - 1] = frames[numFrames - 1];
             for (int f = 1; f < numFrames - 1; f++)
             {
+                float[] dst = new float[MelBins];
                 for (int m = 0; m < MelBins; m++)
-                    frames[f][m] = 0.15f * frames[f - 1][m] + 0.70f * frames[f][m] + 0.15f * frames[f + 1][m];
+                    dst[m] = 0.15f * frames[f - 1][m] + 0.70f * frames[f][m] + 0.15f * frames[f + 1][m];
+                smoothed[f] = dst;
             }
+            frames = smoothed;
         }
 
         return frames;
@@ -871,7 +890,7 @@ public sealed class NativeVocalTrainer
         {
             try
             {
-                WavAudioData refWav = NativeWavCodec.ReadWav(opts.ReferenceWavPath);
+                WavAudioData refWav = NativeWavCodec.ReadAudioFile(opts.ReferenceWavPath);
                 refProf = VocalDspProfiler.ExtractSpeakerReference(refWav, opts.ReferenceWavPath);
             }
             catch { /* keep going without ref profile if file unreadable */ }
@@ -1072,7 +1091,10 @@ public sealed class NativeVocalTrainer
             int ver = magic == MagicHeaderV3 ? 3 : 2;
             int spkDim = br.ReadInt32();
             int maxSpk = br.ReadInt32();
-            int spkCount = Math.Clamp(br.ReadInt32(), 0, maxSpk);
+            int rawSpkCount = br.ReadInt32();
+            if (vocab < 4 || vocab > 65536 || cond < 4 || cond > 4096 || hid < 8 || hid > 8192 || mel < 16 || mel > 512 || spkDim < 4 || spkDim > 2048 || maxSpk < 1 || maxSpk > 4096 || rawSpkCount < 0 || rawSpkCount > maxSpk)
+                throw new InvalidDataException($"Corrupt .vfckpt header dimensions (vocab={vocab}, cond={cond}, hid={hid}, mel={mel}, spkDim={spkDim}, maxSpk={maxSpk}, spkCount={rawSpkCount}).");
+            int spkCount = rawSpkCount;
 
             var model = new NativeVocalTrainer(vocab, cond, hid, mel, speakerDim: spkDim, maxSpeakers: maxSpk, formatVersion: ver);
             model._speakers.Clear();
@@ -1156,7 +1178,7 @@ public sealed class NativeVocalTrainer
             byteOffset += len;
         }
         string verTag = FormatVersion switch { 1 => MagicHeaderV1, 2 => MagicHeaderV2, _ => MagicHeaderV3 };
-        headerDict["__metadata__"] = new Dictionary<string, string>
+        var meta = new Dictionary<string, string>
         {
             ["format"] = "pt",
             ["engine"] = "VocalForge",
@@ -1165,22 +1187,34 @@ public sealed class NativeVocalTrainer
             ["mel_bins"] = MelBins.ToString(),
             ["speakers"] = string.Join(',', _speakers)
         };
+        foreach (var (spk, f0) in _speakerMedianF0)
+            meta[$"speaker_f0.{spk}"] = f0.ToString("F1", System.Globalization.CultureInfo.InvariantCulture);
+        headerDict["__metadata__"] = meta;
 
         byte[] headerBytes = Encoding.UTF8.GetBytes(JsonSerializer.Serialize(headerDict));
-        using var fs = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.None);
-        Span<byte> lenPrefix = stackalloc byte[8];
-        BinaryPrimitives.WriteUInt64LittleEndian(lenPrefix, (ulong)headerBytes.Length);
-        fs.Write(lenPrefix);
-        fs.Write(headerBytes);
-
-        byte[] raw = new byte[4];
-        foreach (var (_, _, data) in tensors)
+        string tmpPath = $"{path}.tmp.{Guid.NewGuid():N}";
+        try
         {
-            for (int i = 0; i < data.Length; i++)
+            using (var fs = new FileStream(tmpPath, FileMode.Create, FileAccess.Write, FileShare.None, 256 * 1024))
             {
-                BinaryPrimitives.WriteSingleLittleEndian(raw, data[i]);
-                fs.Write(raw);
+                Span<byte> lenPrefix = stackalloc byte[8];
+                BinaryPrimitives.WriteUInt64LittleEndian(lenPrefix, (ulong)headerBytes.Length);
+                fs.Write(lenPrefix);
+                fs.Write(headerBytes);
+
+                foreach (var (_, _, data) in tensors)
+                {
+                    byte[] rawBuf = new byte[data.Length * 4];
+                    Buffer.BlockCopy(data, 0, rawBuf, 0, rawBuf.Length);
+                    fs.Write(rawBuf);
+                }
             }
+            File.Move(tmpPath, path, overwrite: true);
+        }
+        catch
+        {
+            try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch { }
+            throw;
         }
     }
 

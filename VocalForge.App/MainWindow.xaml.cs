@@ -146,8 +146,6 @@ public partial class MainWindow : Window
         RescanCheckpoints();
         UpdateSynthDemoBadge();
         RefreshVoiceBlenderData();
-
-        SynthCkptBox.TextChanged += (_, _) => UpdateSynthDemoBadge();
         Activate();
     }
 
@@ -235,11 +233,30 @@ public partial class MainWindow : Window
         }
     }
 
+    private static string ResolveDefaultWorkspaceDir()
+    {
+        string cwd = Directory.GetCurrentDirectory();
+        string progFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);
+        string progFiles86 = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86);
+        bool inProgramFiles =
+            (!string.IsNullOrEmpty(progFiles) && cwd.StartsWith(progFiles, StringComparison.OrdinalIgnoreCase)) ||
+            (!string.IsNullOrEmpty(progFiles86) && cwd.StartsWith(progFiles86, StringComparison.OrdinalIgnoreCase));
+
+        if (!inProgramFiles)
+            return cwd;
+
+        string docs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments), "VocalForge");
+        Directory.CreateDirectory(docs);
+        return docs;
+    }
+
+    private readonly string _workspaceDir = ResolveDefaultWorkspaceDir();
+
     private void StartEmbeddedServer()
     {
         try
         {
-            _server = new VocalForgeApiServer("127.0.0.1", 18940, Directory.GetCurrentDirectory());
+            _server = new VocalForgeApiServer("127.0.0.1", 18940, _workspaceDir);
             _server.Start();
             UpdateServerUi();
         }
@@ -247,7 +264,7 @@ public partial class MainWindow : Window
         {
             try
             {
-                _server = new VocalForgeApiServer("127.0.0.1", 0, Directory.GetCurrentDirectory());
+                _server = new VocalForgeApiServer("127.0.0.1", 0, _workspaceDir);
                 _server.Start();
                 UpdateServerUi();
             }
@@ -366,7 +383,7 @@ public partial class MainWindow : Window
 
         string speaker = string.IsNullOrWhiteSpace(MicSpeakerBox.Text) ? "default" : new string(MicSpeakerBox.Text.Trim().Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-').ToArray());
         if (string.IsNullOrEmpty(speaker)) speaker = "default";
-        string rootDir = string.IsNullOrWhiteSpace(MicDirBox.Text) ? Path.Combine(Directory.GetCurrentDirectory(), "recordings") : MicDirBox.Text.Trim();
+        string rootDir = string.IsNullOrWhiteSpace(MicDirBox.Text) ? Path.Combine(_workspaceDir, "recordings") : MicDirBox.Text.Trim();
         string transcript = MicTranscriptBox.Text.Trim();
 
         MicStatusLabel.Text = "Mastering & saving clip...";
@@ -405,7 +422,7 @@ public partial class MainWindow : Window
 
     private void OnMicSendFoundryClick(object sender, RoutedEventArgs e)
     {
-        string dir = _lastMicCorpusRoot ?? (string.IsNullOrWhiteSpace(MicDirBox.Text) ? Path.Combine(Directory.GetCurrentDirectory(), "recordings") : MicDirBox.Text.Trim());
+        string dir = _lastMicCorpusRoot ?? (string.IsNullOrWhiteSpace(MicDirBox.Text) ? Path.Combine(_workspaceDir, "recordings") : MicDirBox.Text.Trim());
         FoundrySrcBox.Text = dir;
         FoundryDstBox.Text = dir.TrimEnd('\\', '/') + "_curated_24k";
         SelectNav("foundry");
@@ -505,7 +522,7 @@ public partial class MainWindow : Window
 
     private async void RescanCheckpoints()
     {
-        string workspace = Directory.GetCurrentDirectory();
+        string workspace = _workspaceDir;
         CheckpointsBox.Text = $"Scanning {workspace} for .vfckpt, .safetensors & .gguf artifacts...";
         try
         {
@@ -856,7 +873,7 @@ public partial class MainWindow : Window
     private void OnInitProjectClick(object sender, RoutedEventArgs e)
     {
         string dir = string.IsNullOrWhiteSpace(ProjDirBox.Text)
-            ? Path.Combine(Directory.GetCurrentDirectory(), string.IsNullOrWhiteSpace(ProjNameBox.Text) ? "my_voice_model" : ProjNameBox.Text.Trim())
+            ? Path.Combine(_workspaceDir, string.IsNullOrWhiteSpace(ProjNameBox.Text) ? "my_voice_model" : ProjNameBox.Text.Trim())
             : ProjDirBox.Text.Trim();
         string name = string.IsNullOrWhiteSpace(ProjNameBox.Text) ? Path.GetFileName(dir) : ProjNameBox.Text.Trim();
         try
@@ -963,7 +980,7 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnInspectPackagedClick(object sender, RoutedEventArgs e)
+    private async void OnInspectPackagedClick(object sender, RoutedEventArgs e)
     {
         string target = !string.IsNullOrWhiteSpace(PkgOutGgufBox.Text) && File.Exists(PkgOutGgufBox.Text.Trim())
             ? PkgOutGgufBox.Text.Trim()
@@ -973,9 +990,10 @@ public partial class MainWindow : Window
             PkgOutputBox.Text = "Package a model first (or enter a valid .safetensors / .gguf path).";
             return;
         }
+        PkgOutputBox.Text = $"Inspecting '{Path.GetFileName(target)}'...";
         try
         {
-            var info = VocalCheckpointInspector.Inspect(target);
+            var info = await Task.Run(() => VocalCheckpointInspector.Inspect(target));
             PkgOutputBox.Text = JsonSerializer.Serialize(info, PrettyJson);
         }
         catch (Exception ex)
@@ -1075,6 +1093,7 @@ public partial class MainWindow : Window
         _lossHistory.Clear();
         LossPolyline.Points.Clear();
         BtnStartTrain.IsEnabled = false;
+        BtnDemoTrain.IsEnabled = false;
         BtnCancelTrain.IsEnabled = true;
         TrainProgress.Value = 0;
         TrainStatusLabel.Text = "Loading dataset & initializing SIMD Rectified Flow...";
@@ -1130,6 +1149,7 @@ public partial class MainWindow : Window
         finally
         {
             BtnStartTrain.IsEnabled = true;
+            BtnDemoTrain.IsEnabled = true;
             BtnCancelTrain.IsEnabled = false;
             _trainCts?.Dispose();
             _trainCts = null;
@@ -1140,7 +1160,7 @@ public partial class MainWindow : Window
 
     private async void OnDemoTrainClick(object sender, RoutedEventArgs e)
     {
-        string runRoot = Path.Combine(Directory.GetCurrentDirectory(), "demo_voice_run");
+        string runRoot = Path.Combine(_workspaceDir, "demo_voice_run");
         string rawDir = Path.Combine(runRoot, "raw");
         string curDir = Path.Combine(runRoot, "curated_24k");
         string modelDir = Path.Combine(runRoot, "model");
@@ -1217,8 +1237,8 @@ public partial class MainWindow : Window
 
     private void OnEmitKernelClick(object sender, RoutedEventArgs e)
     {
-        string dataDir = string.IsNullOrWhiteSpace(TrainDataBox.Text) ? Path.Combine(Directory.GetCurrentDirectory(), "dataset") : TrainDataBox.Text.Trim();
-        string outDir = string.IsNullOrWhiteSpace(TrainOutBox.Text) ? Path.Combine(Directory.GetCurrentDirectory(), "kernel_out") : TrainOutBox.Text.Trim();
+        string dataDir = string.IsNullOrWhiteSpace(TrainDataBox.Text) ? Path.Combine(_workspaceDir, "dataset") : TrainDataBox.Text.Trim();
+        string outDir = string.IsNullOrWhiteSpace(TrainOutBox.Text) ? Path.Combine(_workspaceDir, "kernel_out") : TrainOutBox.Text.Trim();
         try
         {
             var cfg = VocalBlueprint.CreatePreset(_selectedArch);
@@ -1348,7 +1368,7 @@ public partial class MainWindow : Window
             string outWav = Path.Combine(Path.GetTempPath(), $"vocal_forge_play_{Guid.NewGuid():N}.wav");
             var res = await Task.Run(() =>
             {
-                NativeVocalTrainer model = !string.IsNullOrWhiteSpace(ckpt) && File.Exists(ckpt)
+                NativeVocalTrainer model = !string.IsNullOrWhiteSpace(ckpt) && ckpt.EndsWith(".vfckpt", StringComparison.OrdinalIgnoreCase) && File.Exists(ckpt)
                     ? NativeVocalTrainer.LoadCheckpoint(ckpt)
                     : new NativeVocalTrainer(CleanRoomG2p.Inventory.Length, 24, 64, 80);
                 var (audio, mel, f0Curve, ph) = model.SynthesizeAudio(text, opts);
@@ -1385,17 +1405,18 @@ public partial class MainWindow : Window
         }
     }
 
-    private void OnInspectCkptClick(object sender, RoutedEventArgs e)
+    private async void OnInspectCkptClick(object sender, RoutedEventArgs e)
     {
         string ckpt = SynthCkptBox.Text.Trim();
         if (string.IsNullOrWhiteSpace(ckpt) || !File.Exists(ckpt))
         {
-            SynthLogBox.Text = "Select an existing .vfckpt or .safetensors file to inspect.";
+            SynthLogBox.Text = "Select an existing .vfckpt, .safetensors, or .gguf file to inspect.";
             return;
         }
+        SynthLogBox.Text = $"Inspecting '{Path.GetFileName(ckpt)}'...";
         try
         {
-            var info = VocalCheckpointInspector.Inspect(ckpt);
+            var info = await Task.Run(() => VocalCheckpointInspector.Inspect(ckpt));
             SynthLogBox.Text = JsonSerializer.Serialize(info, PrettyJson);
         }
         catch (Exception ex)

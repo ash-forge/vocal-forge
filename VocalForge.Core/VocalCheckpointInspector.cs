@@ -249,31 +249,40 @@ public static class VocalCheckpointInspector
         if (magic != 0x46554747u)
             throw new InvalidDataException("Invalid GGUF magic header.");
         uint version = br.ReadUInt32();
+        if (version < 2 || version > 4)
+            throw new InvalidDataException($"Unsupported GGUF version: {version}.");
         ulong tensorCount = br.ReadUInt64();
         ulong kvCount = br.ReadUInt64();
+        if (tensorCount > 100_000UL || kvCount > 65_536UL)
+            throw new InvalidDataException($"GGUF header counts exceed safety bounds (tensors={tensorCount}, kvs={kvCount}).");
 
         var meta = new Dictionary<string, string> { ["gguf.version"] = version.ToString() };
         for (ulong i = 0; i < kvCount; i++)
         {
             string key = ReadGgufString(br);
             uint valType = br.ReadUInt32();
-            string valStr = ReadGgufValueAsString(br, valType);
+            string valStr = ReadGgufValueAsString(br, valType, 0);
             meta[key] = valStr;
         }
 
-        var tensors = new List<VocalCheckpointTensorInfo>((int)Math.Min(tensorCount, 100_000));
+        var tensors = new List<VocalCheckpointTensorInfo>((int)tensorCount);
         long totalParams = 0;
         for (ulong i = 0; i < tensorCount; i++)
         {
             string name = ReadGgufString(br);
             uint nDims = br.ReadUInt32();
+            if (nDims > 16u)
+                throw new InvalidDataException($"GGUF tensor '{name}' has invalid nDims={nDims}.");
             int[] revDims = new int[nDims];
             long elems = 1;
             for (int d = 0; d < nDims; d++)
             {
-                int dim = (int)br.ReadUInt64();
+                ulong rawDim = br.ReadUInt64();
+                if (rawDim > int.MaxValue)
+                    throw new InvalidDataException($"GGUF tensor '{name}' dimension exceeds Int32.MaxValue.");
+                int dim = (int)rawDim;
                 revDims[nDims - 1 - d] = dim;
-                elems *= Math.Max(1, dim);
+                elems = checked(elems * dim);
             }
             uint ggmlType = br.ReadUInt32();
             ulong dataOff = br.ReadUInt64();
@@ -322,11 +331,12 @@ public static class VocalCheckpointInspector
     {
         ulong len = br.ReadUInt64();
         if (len > 16UL * 1024UL * 1024UL) throw new InvalidDataException("GGUF string exceeds 16 MB.");
-        byte[] bytes = br.ReadBytes((int)len);
+        byte[] bytes = new byte[(int)len];
+        br.BaseStream.ReadExactly(bytes);
         return Encoding.UTF8.GetString(bytes);
     }
 
-    private static string ReadGgufValueAsString(BinaryReader br, uint valType) => valType switch
+    private static string ReadGgufValueAsString(BinaryReader br, uint valType, int depth = 0) => valType switch
     {
         0 => br.ReadByte().ToString(),
         1 => br.ReadSByte().ToString(),
@@ -340,15 +350,17 @@ public static class VocalCheckpointInspector
         10 => br.ReadUInt64().ToString(),
         11 => br.ReadInt64().ToString(),
         12 => br.ReadDouble().ToString("G"),
-        9 => SkipGgufArray(br),
+        9 => SkipGgufArray(br, depth),
         _ => throw new InvalidDataException($"Unsupported GGUF metadata type {valType}.")
     };
 
-    private static string SkipGgufArray(BinaryReader br)
+    private static string SkipGgufArray(BinaryReader br, int depth)
     {
+        if (depth >= 4) throw new InvalidDataException("GGUF array nesting exceeds safety depth.");
         uint elemType = br.ReadUInt32();
         ulong count = br.ReadUInt64();
-        for (ulong i = 0; i < count; i++) _ = ReadGgufValueAsString(br, elemType);
+        if (count > 1_000_000UL) throw new InvalidDataException($"GGUF array count {count} exceeds safety limit.");
+        for (ulong i = 0; i < count; i++) _ = ReadGgufValueAsString(br, elemType, depth + 1);
         return $"[array:{count}]";
     }
 
@@ -439,16 +451,23 @@ public static class VocalCheckpointInspector
                     ("flow_mlp.fc1.bias", model.B1, [model.HiddenDim]),
                     ("flow_mlp.fc2.weight", model.W2, [model.MelBins, model.HiddenDim]),
                     ("flow_mlp.fc2.bias", model.B2, [model.MelBins]),
+                    ("ema.token_embed.weight", model.EmaTok, [model.VocabSize, model.CondDim]),
                     ("ema.flow_mlp.fc1.weight", model.EmaW1, [model.HiddenDim, model.InputDim]),
-                    ("ema.flow_mlp.fc2.weight", model.EmaW2, [model.MelBins, model.HiddenDim])
+                    ("ema.flow_mlp.fc1.bias", model.EmaB1, [model.HiddenDim]),
+                    ("ema.flow_mlp.fc2.weight", model.EmaW2, [model.MelBins, model.HiddenDim]),
+                    ("ema.flow_mlp.fc2.bias", model.EmaB2, [model.MelBins])
                 };
                 if (model.FormatVersion >= 2)
+                {
                     namedArrays.Insert(1, ("speaker_embed.weight", model.SpeakerEmbed, [model.MaxSpeakers, model.SpeakerDim]));
+                    namedArrays.Add(("ema.speaker_embed.weight", model.EmaSpk, [model.MaxSpeakers, model.SpeakerDim]));
+                }
                 if (model.FormatVersion >= 3)
                 {
                     namedArrays.Add(("flow_mlp.res.weight", model.WRes, [model.HiddenDim, model.HiddenDim]));
                     namedArrays.Add(("flow_mlp.res.bias", model.BRes, [model.HiddenDim]));
                     namedArrays.Add(("ema.flow_mlp.res.weight", model.EmaWRes, [model.HiddenDim, model.HiddenDim]));
+                    namedArrays.Add(("ema.flow_mlp.res.bias", model.EmaBRes, [model.HiddenDim]));
                 }
 
                 foreach (var (name, arr, shape) in namedArrays)
@@ -470,11 +489,16 @@ public static class VocalCheckpointInspector
             using var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             foreach (var t in info.Tensors)
             {
-                long absStart = info.TensorDataBaseOffset + t.DataOffset;
-                long absEnd = absStart + t.ByteLength;
-                if (absStart < info.TensorDataBaseOffset || absEnd > info.FileSizeBytes)
+                if (t.DataOffset < 0 || t.ByteLength < 0 || t.DataOffset > info.FileSizeBytes - info.TensorDataBaseOffset || t.ByteLength > (info.FileSizeBytes - info.TensorDataBaseOffset - t.DataOffset))
                 {
-                    errors.Add($"Tensor '{t.Name}' byte range [{absStart}..{absEnd}] exceeds file size {info.FileSizeBytes}.");
+                    errors.Add($"Tensor '{t.Name}' byte range exceeds file size {info.FileSizeBytes}.");
+                    continue;
+                }
+                long absStart = info.TensorDataBaseOffset + t.DataOffset;
+
+                if (t.DType is not ("F32" or "F16" or "BF16"))
+                {
+                    warnings.Add($"Skipped numeric scan on non-float SafeTensors dtype '{t.DType}' for '{t.Name}'.");
                     continue;
                 }
 
@@ -510,20 +534,31 @@ public static class VocalCheckpointInspector
                 if (t.DataOffset % alignment != 0)
                     errors.Add($"GGUF tensor '{t.Name}' offset {t.DataOffset} is not {alignment}-byte aligned.");
 
-                long absStart = baseAligned + t.DataOffset;
-                long absEnd = absStart + t.ByteLength;
-                if (absStart < baseAligned || absEnd > info.FileSizeBytes)
+                if (t.DataOffset < 0 || t.ByteLength < 0 || baseAligned > info.FileSizeBytes || t.DataOffset > info.FileSizeBytes - baseAligned || t.ByteLength > (info.FileSizeBytes - baseAligned - t.DataOffset))
                 {
-                    errors.Add($"GGUF tensor '{t.Name}' byte range [{absStart}..{absEnd}] exceeds file size {info.FileSizeBytes}.");
+                    errors.Add($"GGUF tensor '{t.Name}' byte range exceeds file size {info.FileSizeBytes}.");
+                    continue;
+                }
+                if (t.DType == "Q8_0" && t.Shape.Length > 0 && t.Shape[^1] % ScalarMath.Q8BlockSize != 0)
+                    errors.Add($"GGUF Q8_0 tensor '{t.Name}' innermost dimension {t.Shape[^1]} is not divisible by {ScalarMath.Q8BlockSize}.");
+                if (t.DType is not ("Q8_0" or "F32" or "F16" or "BF16"))
+                {
+                    warnings.Add($"Skipped numeric scan on unsupported GGUF dtype '{t.DType}' for '{t.Name}'.");
                     continue;
                 }
 
+                long absStart = baseAligned + t.DataOffset;
                 byte[] raw = new byte[t.ByteLength];
                 fs.Position = absStart;
                 fs.ReadExactly(raw);
 
                 long elems = 1;
-                foreach (int d in t.Shape) elems *= Math.Max(1, d);
+                foreach (int d in t.Shape) elems = checked(elems * d);
+                if (elems > int.MaxValue)
+                {
+                    warnings.Add($"Skipped numeric scan on >2B-element tensor '{t.Name}'.");
+                    continue;
+                }
                 float[] vals = t.DType == "Q8_0"
                     ? ScalarMath.DequantizeQ8_0(raw, (int)elems)
                     : ScalarMath.DecodeToFloat32(raw, t.DType);

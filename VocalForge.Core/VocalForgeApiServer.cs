@@ -113,7 +113,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
     private const int MaxHeaderBytes = 64 * 1024;
     private const int MaxBodyBytes = 32 * 1024 * 1024; // 32 MB for WAV uploads
     private const int MaxCachedAudioClips = 48;
-    private static readonly HttpClient ProbeHttp = new() { Timeout = TimeSpan.FromSeconds(2.5) };
+    private static readonly HttpClient ProbeHttp = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(2.5) };
 
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
@@ -137,14 +137,17 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         string? apiKey = null,
         string? defaultCheckpointPath = null)
     {
-        BindAddress = host;
+        string normalizedHost = string.IsNullOrWhiteSpace(host) || host.Equals("localhost", StringComparison.OrdinalIgnoreCase)
+            ? "127.0.0.1"
+            : host.Trim();
+        BindAddress = normalizedHost;
         Port = port;
         WorkspaceDir = string.IsNullOrWhiteSpace(workspaceDir) ? Directory.GetCurrentDirectory() : Path.GetFullPath(workspaceDir);
         DefaultCheckpointPath = defaultCheckpointPath;
         _apiKeyUtf8 = !string.IsNullOrWhiteSpace(apiKey) ? Encoding.UTF8.GetBytes(apiKey.Trim()) : null;
         _studioHtml = new Lazy<string>(LoadEmbeddedStudioHtml);
 
-        IPAddress ip = IPAddress.Parse(host);
+        IPAddress ip = IPAddress.Parse(normalizedHost);
         _listener = new TcpListener(ip, port);
     }
 
@@ -162,7 +165,8 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             try
             {
                 TcpClient client = await _listener.AcceptTcpClientAsync(ct);
-                _ = Task.Run(() => HandleClientAsync(client, ct), ct);
+                // Do not pass ct to Task.Run so an accepted client socket is always disposed inside HandleClientAsync
+                _ = Task.Run(() => HandleClientAsync(client, ct));
             }
             catch (OperationCanceledException) { break; }
             catch (ObjectDisposedException) { break; }
@@ -177,47 +181,54 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         {
             using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
             reqCts.CancelAfter(TimeSpan.FromSeconds(120));
+            string? corsOrigin = null;
 
             try
             {
                 var (method, path, headers, bodyBytes) = await ReadHttpRequestAsync(stream, reqCts.Token);
                 if (method == null || path == null) return;
+                corsOrigin = GetAllowedCorsOrigin(headers);
 
                 if (method == "OPTIONS")
                 {
-                    await WriteResponseAsync(stream, "204 No Content", "text/plain", [], reqCts.Token);
+                    await WriteResponseAsync(stream, "204 No Content", "text/plain", [], reqCts.Token, corsOrigin);
                     return;
                 }
 
                 // Auth check for API routes when ApiKey is configured
                 if (_apiKeyUtf8 != null && (path.StartsWith("/api/", StringComparison.Ordinal) || path.StartsWith("/v1/", StringComparison.Ordinal)))
                 {
-                    if (!path.Equals("/api/health", StringComparison.Ordinal) && !IsAuthorized(headers))
+                    if (!path.Equals("/api/health", StringComparison.Ordinal) && !IsAuthorized(headers, path))
                     {
-                        await WriteJsonAsync(stream, "401 Unauthorized", new { error = "Missing or invalid API key." }, reqCts.Token);
+                        await WriteJsonAsync(stream, "401 Unauthorized", new { error = "Missing or invalid API key." }, reqCts.Token, corsOrigin);
                         return;
                     }
                 }
 
                 var (status, contentType, respBytes) = RouteRequest(method, path, headers, bodyBytes);
-                await WriteResponseAsync(stream, status, contentType, respBytes, reqCts.Token);
+                await WriteResponseAsync(stream, status, contentType, respBytes, reqCts.Token, corsOrigin);
             }
             catch (PayloadTooLargeException)
             {
-                try { await WriteJsonAsync(stream, "413 Content Too Large", new { error = "Request payload exceeds 32 MB limit." }, CancellationToken.None); } catch { }
+                try { await WriteJsonAsync(stream, "413 Content Too Large", new { error = "Request payload exceeds 32 MB limit." }, CancellationToken.None, corsOrigin); } catch { }
+            }
+            catch (BadHttpRequestException brex)
+            {
+                try { await WriteJsonAsync(stream, "400 Bad Request", new { error = brex.Message }, CancellationToken.None, corsOrigin); } catch { }
             }
             catch (JsonException jex)
             {
-                try { await WriteJsonAsync(stream, "400 Bad Request", new { error = $"Invalid JSON body: {jex.Message}" }, CancellationToken.None); } catch { }
+                try { await WriteJsonAsync(stream, "400 Bad Request", new { error = $"Invalid JSON body: {jex.Message}" }, CancellationToken.None, corsOrigin); } catch { }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                try { await WriteJsonAsync(stream, "500 Internal Server Error", new { error = ex.Message }, CancellationToken.None); } catch { }
+                try { await WriteJsonAsync(stream, "500 Internal Server Error", new { error = ex.Message }, CancellationToken.None, corsOrigin); } catch { }
             }
         }
     }
 
     private sealed class PayloadTooLargeException : Exception;
+    private sealed class BadHttpRequestException(string message) : Exception(message);
 
     private static async Task<(string? Method, string? Path, Dictionary<string, string> Headers, byte[] Body)> ReadHttpRequestAsync(
         NetworkStream stream,
@@ -248,7 +259,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         }
 
         byte[] allInitial = headerMs.ToArray();
-        string headText = Encoding.ASCII.GetString(allInitial, 0, headerEndOffset);
+        string headText = Encoding.UTF8.GetString(allInitial, 0, headerEndOffset);
         string[] lines = headText.Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         if (lines.Length == 0) return (null, null, new(), []);
         string[] reqParts = lines[0].Split(' ');
@@ -269,45 +280,125 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         }
         headers["X-Internal-Query"] = rawQuery;
 
-        int contentLength = 0;
-        if (headers.TryGetValue("Content-Length", out string? clStr) && int.TryParse(clStr, out int parsedCl))
+        if (headers.TryGetValue("Expect", out string? expect) && expect.Contains("100-continue", StringComparison.OrdinalIgnoreCase))
         {
-            if (parsedCl < 0 || parsedCl > MaxBodyBytes)
-                throw new PayloadTooLargeException();
-            contentLength = parsedCl;
+            byte[] cont = "HTTP/1.1 100 Continue\r\n\r\n"u8.ToArray();
+            await stream.WriteAsync(cont, ct);
         }
 
         int bodyStart = headerEndOffset + 4;
         int alreadyHave = Math.Max(0, allInitial.Length - bodyStart);
 
+        bool isChunked = headers.TryGetValue("Transfer-Encoding", out string? te)
+            && te.Contains("chunked", StringComparison.OrdinalIgnoreCase);
+        if (isChunked)
+        {
+            byte[] chunkedBody = await ReadChunkedBodyAsync(stream, allInitial, bodyStart, alreadyHave, ct);
+            return (method, path, headers, chunkedBody);
+        }
+
+        long contentLength = 0;
+        if (headers.TryGetValue("Content-Length", out string? clStr))
+        {
+            if (!long.TryParse(clStr.Trim(), out long parsedCl) || parsedCl < 0)
+                throw new BadHttpRequestException("Invalid Content-Length header.");
+            if (parsedCl > MaxBodyBytes)
+                throw new PayloadTooLargeException();
+            contentLength = parsedCl;
+        }
+
         if (contentLength == 0)
         {
             if (alreadyHave == 0) return (method, path, headers, []);
+            if (alreadyHave > MaxBodyBytes) throw new PayloadTooLargeException();
             byte[] slice = new byte[alreadyHave];
             Buffer.BlockCopy(allInitial, bodyStart, slice, 0, alreadyHave);
             return (method, path, headers, slice);
         }
 
-        byte[] body = new byte[contentLength];
-        int copyNow = Math.Min(alreadyHave, contentLength);
+        int targetLen = (int)contentLength;
+        byte[] body = new byte[targetLen];
+        int copyNow = Math.Min(alreadyHave, targetLen);
         if (copyNow > 0)
             Buffer.BlockCopy(allInitial, bodyStart, body, 0, copyNow);
 
         int got = copyNow;
-        while (got < contentLength)
+        while (got < targetLen)
         {
-            int n = await stream.ReadAsync(body.AsMemory(got, contentLength - got), ct);
+            int n = await stream.ReadAsync(body.AsMemory(got, targetLen - got), ct);
             if (n <= 0) break;
             got += n;
         }
 
-        if (got < contentLength)
-            Array.Resize(ref body, got);
+        if (got < targetLen)
+            throw new BadHttpRequestException($"Truncated request body: received {got} of {targetLen} bytes.");
 
         return (method, path, headers, body);
     }
 
-    private bool IsAuthorized(Dictionary<string, string> headers)
+    private static async Task<byte[]> ReadChunkedBodyAsync(NetworkStream stream, byte[] initialBuf, int offset, int count, CancellationToken ct)
+    {
+        using var rawBuf = new MemoryStream();
+        if (count > 0) rawBuf.Write(initialBuf, offset, count);
+        using var decoded = new MemoryStream();
+        byte[] readTmp = new byte[8192];
+        int pos = 0;
+
+        async Task EnsureBytesAsync(int needed)
+        {
+            while (rawBuf.Length - pos < needed)
+            {
+                int n = await stream.ReadAsync(readTmp, ct);
+                if (n <= 0) throw new BadHttpRequestException("Unexpected EOF in chunked request body.");
+                long curPos = rawBuf.Position;
+                rawBuf.Position = rawBuf.Length;
+                rawBuf.Write(readTmp, 0, n);
+                rawBuf.Position = curPos;
+            }
+        }
+
+        async Task<string> ReadLineAsync()
+        {
+            while (true)
+            {
+                byte[] buf = rawBuf.GetBuffer();
+                int len = (int)rawBuf.Length;
+                for (int i = pos; i <= len - 2; i++)
+                {
+                    if (buf[i] == '\r' && buf[i + 1] == '\n')
+                    {
+                        string line = Encoding.ASCII.GetString(buf, pos, i - pos);
+                        pos = i + 2;
+                        return line;
+                    }
+                }
+                if (len - pos > 4096) throw new BadHttpRequestException("Chunk header line too long.");
+                int n = await stream.ReadAsync(readTmp, ct);
+                if (n <= 0) throw new BadHttpRequestException("Unexpected EOF reading chunk header.");
+                rawBuf.Position = rawBuf.Length;
+                rawBuf.Write(readTmp, 0, n);
+            }
+        }
+
+        while (true)
+        {
+            string sizeLine = (await ReadLineAsync()).Split(';')[0].Trim();
+            if (!int.TryParse(sizeLine, System.Globalization.NumberStyles.HexNumber, System.Globalization.CultureInfo.InvariantCulture, out int chunkSize) || chunkSize < 0)
+                throw new BadHttpRequestException($"Invalid chunk size '{sizeLine}'.");
+            if (chunkSize == 0) break;
+            if (decoded.Length + chunkSize > MaxBodyBytes)
+                throw new PayloadTooLargeException();
+
+            await EnsureBytesAsync(chunkSize + 2);
+            byte[] buf = rawBuf.GetBuffer();
+            decoded.Write(buf, pos, chunkSize);
+            pos += chunkSize + 2;
+        }
+
+        return decoded.ToArray();
+    }
+
+    private bool IsAuthorized(Dictionary<string, string> headers, string path)
     {
         if (_apiKeyUtf8 == null) return true;
         string? supplied = null;
@@ -315,10 +406,66 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             supplied = auth["Bearer ".Length..].Trim();
         else if (headers.TryGetValue("X-API-Key", out string? xk))
             supplied = xk.Trim();
+        else if ((path.StartsWith("/api/audio/", StringComparison.Ordinal) || path == "/api/dataset/clip") &&
+                 headers.TryGetValue("X-Internal-Query", out string? rq) &&
+                 ParseQueryParams(rq).TryGetValue("api_key", out string? qk))
+            supplied = qk.Trim();
 
         if (string.IsNullOrEmpty(supplied)) return false;
         byte[] suppliedBytes = Encoding.UTF8.GetBytes(supplied);
         return suppliedBytes.Length == _apiKeyUtf8.Length && CryptographicOperations.FixedTimeEquals(suppliedBytes, _apiKeyUtf8);
+    }
+
+    private string? GetAllowedCorsOrigin(Dictionary<string, string> headers)
+    {
+        if (!headers.TryGetValue("Origin", out string? origin) || string.IsNullOrWhiteSpace(origin))
+            return null;
+        if (!Uri.TryCreate(origin.Trim(), UriKind.Absolute, out Uri? uri))
+            return null;
+        if (uri.Scheme is not ("http" or "https"))
+            return null;
+        // Never allow arbitrary internet origins to hit local studio APIs (prevents drive-by localhost attacks)
+        bool isLoopback = uri.IsLoopback || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase);
+        bool matchesBind = !string.IsNullOrWhiteSpace(BindAddress) && uri.Host.Equals(BindAddress, StringComparison.OrdinalIgnoreCase);
+        return (isLoopback || matchesBind) ? origin.Trim() : null;
+    }
+
+    public static bool IsAllowedLocalEndpointUrl(string url, out string reason)
+    {
+        reason = "";
+        if (!Uri.TryCreate(url, UriKind.Absolute, out Uri? uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
+        {
+            reason = "Only http/https URLs are supported.";
+            return false;
+        }
+        string host = uri.Host.Trim().ToLowerInvariant();
+        if (host is "metadata.google.internal" or "metadata" or "169.254.169.254")
+        {
+            reason = "Cloud metadata endpoints are blocked.";
+            return false;
+        }
+        if (uri.IsLoopback || host == "localhost")
+            return true;
+
+        if (IPAddress.TryParse(host, out IPAddress? ip))
+        {
+            if (IPAddress.IsLoopback(ip)) return true;
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+            {
+                byte[] b = ip.GetAddressBytes();
+                // Allow RFC1918 private LAN & CGNAT (100.64.0.0/10) only; block link-local 169.254.x.x & public internet SSRF
+                if (b[0] == 169 && b[1] == 254) { reason = "Link-local metadata addresses are blocked."; return false; }
+                bool isPrivate = b[0] == 10 || (b[0] == 172 && b[1] >= 16 && b[1] <= 31) || (b[0] == 192 && b[1] == 168) || (b[0] == 100 && b[1] >= 64 && b[1] <= 127);
+                if (isPrivate) return true;
+            }
+            if (ip.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6 && ip.IsIPv6LinkLocal)
+            {
+                reason = "IPv6 link-local addresses are blocked.";
+                return false;
+            }
+        }
+        reason = "SSRF guard: only localhost or private LAN endpoints are permitted.";
+        return false;
     }
 
     private (string Status, string ContentType, byte[] Body) RouteRequest(
@@ -514,7 +661,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
                 return JsonError("400 Bad Request", "Upload raw binary audio bytes (.wav, .m4a, .mp3, .flac, .ogg).");
 
             string filename = headers.TryGetValue("X-File-Name", out string? fn) && !string.IsNullOrWhiteSpace(fn)
-                ? Path.GetFileName(fn)
+                ? Path.GetFileName(Uri.UnescapeDataString(fn))
                 : "reference.wav";
             string gender = headers.TryGetValue("X-Gender", out string? g) && !string.IsNullOrWhiteSpace(g) ? g.Trim() : "auto";
             string? saveAs = headers.TryGetValue("X-Save-As", out string? sa) && !string.IsNullOrWhiteSpace(sa) ? Uri.UnescapeDataString(sa).Trim() : null;
@@ -655,7 +802,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
                 return JsonError("400 Bad Request", "Upload raw binary audio bytes (.wav, .m4a, .mp3, .flac, .ogg).");
 
             string filename = headers.TryGetValue("X-File-Name", out string? fn) && !string.IsNullOrWhiteSpace(fn)
-                ? Path.GetFileName(fn)
+                ? Path.GetFileName(Uri.UnescapeDataString(fn))
                 : "uploaded.wav";
 
             WavAudioData wav = NativeWavCodec.DecodeAudioBytes(bodyBytes, filename);
@@ -700,6 +847,11 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             cfg.MinClipSec = Math.Clamp(GetFloat(doc.RootElement, "min_clip_sec", cfg.MinClipSec), 0.3f, 30f);
             cfg.MaxClipSec = Math.Clamp(GetFloat(doc.RootElement, "max_clip_sec", cfg.MaxClipSec), cfg.MinClipSec + 0.5f, 60f);
 
+            string? transcribeUrl = GetStr(doc.RootElement, "transcribe_url");
+            if (!string.IsNullOrWhiteSpace(transcribeUrl) && !IsAllowedLocalEndpointUrl(transcribeUrl.Trim(), out string urlErr))
+                return JsonError("400 Bad Request", $"Invalid transcribe_url: {urlErr}");
+
+            // Security: never execute arbitrary client-supplied whisper_cli_path binaries over HTTP
             var opts = new DatasetCurateOptions
             {
                 PackTarShard = GetBool(doc.RootElement, "pack_tar", true),
@@ -707,10 +859,8 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
                 MinSnrDb = GetFloat(doc.RootElement, "min_snr_db", 12.0f),
                 SilenceThresholdDbfs = GetFloat(doc.RootElement, "silence_threshold_dbfs", -38.0f),
                 DefaultSpeaker = GetStr(doc.RootElement, "default_speaker"),
-                TranscribeEndpointUrl = GetStr(doc.RootElement, "transcribe_url"),
-                TranscribeApiKey = GetStr(doc.RootElement, "transcribe_api_key"),
-                WhisperCliPath = GetStr(doc.RootElement, "whisper_cli_path"),
-                WhisperModelPath = GetStr(doc.RootElement, "whisper_model_path")
+                TranscribeEndpointUrl = string.IsNullOrWhiteSpace(transcribeUrl) ? null : transcribeUrl.Trim(),
+                TranscribeApiKey = GetStr(doc.RootElement, "transcribe_api_key")
             };
 
             VocalForgeJob job = StartBackgroundJob("curate", j =>
@@ -772,7 +922,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (bodyBytes.Length < 44)
                 return JsonError("400 Bad Request", "Raw binary .wav recording payload required.");
 
-            string rawSpk = headers.TryGetValue("X-Speaker", out var sHdr) ? sHdr : "default";
+            string rawSpk = headers.TryGetValue("X-Speaker", out var sHdr) ? Uri.UnescapeDataString(sHdr) : "default";
             string speaker = SanitizeFolderToken(rawSpk, "default");
             string transcript = headers.TryGetValue("X-Transcript", out var tHdr) ? Uri.UnescapeDataString(tHdr).Trim() : "";
             string baseDir = headers.TryGetValue("X-Dataset-Dir", out var dHdr) && !string.IsNullOrWhiteSpace(dHdr)
@@ -817,10 +967,12 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
         {
             using var doc = ParseJsonBody(bodyBytes);
             string srcPath = GetStr(doc.RootElement, "source_path") ?? "";
-            if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath))
-                return JsonError("400 Bad Request", "Valid existing source_path (.wav) required.");
+            if (string.IsNullOrWhiteSpace(srcPath) || !File.Exists(srcPath) || !NativeWavCodec.IsSupportedAudioExtension(srcPath))
+                return JsonError("400 Bad Request", "Valid existing audio source_path (.wav, .m4a, .mp3, .flac, .ogg) required.");
 
             string? refPath = GetStr(doc.RootElement, "reference_path");
+            if (!string.IsNullOrWhiteSpace(refPath) && !NativeWavCodec.IsSupportedAudioExtension(refPath))
+                return JsonError("400 Bad Request", "reference_path must be a supported audio extension.");
             WavAudioData srcWav = NativeWavCodec.ReadAudioFile(srcPath);
             WavAudioData? refWav = !string.IsNullOrWhiteSpace(refPath) && File.Exists(refPath) ? NativeWavCodec.ReadAudioFile(refPath) : null;
 
@@ -845,7 +997,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (bodyBytes.Length < 44)
                 return JsonError("400 Bad Request", "Upload raw binary .wav bytes (minimum 44 bytes).");
 
-            string filename = headers.TryGetValue("X-File-Name", out var fn) && !string.IsNullOrWhiteSpace(fn) ? Path.GetFileName(fn) : "source.wav";
+            string filename = headers.TryGetValue("X-File-Name", out var fn) && !string.IsNullOrWhiteSpace(fn) ? Path.GetFileName(Uri.UnescapeDataString(fn)) : "source.wav";
             WavAudioData srcWav = NativeWavCodec.DecodeAudioBytes(bodyBytes, filename);
             float pitch = headers.TryGetValue("X-Pitch", out var ph) && float.TryParse(ph, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float pv) ? Math.Clamp(pv, -12f, 12f) : 0f;
             float formant = headers.TryGetValue("X-Formant", out var fh) && float.TryParse(fh, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float fv) ? Math.Clamp(fv, -6f, 6f) : 0f;
@@ -1061,7 +1213,9 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             int offset = Math.Max(0, GetInt(doc.RootElement, "offset", 0));
             int limit = Math.Clamp(GetInt(doc.RootElement, "limit", 40), 1, 200);
 
-            var all = VoiceDatasetFoundry.LoadManifestEntries(dir);
+            List<DatasetManifestEntry> all;
+            try { all = VoiceDatasetFoundry.LoadManifestEntries(dir); }
+            catch (FileNotFoundException) { return JsonError("404 Not Found", "manifest.jsonl not found in dataset_dir."); }
             int needsReview = all.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
             int verified = all.Count - needsReview;
             double totalMinutes = all.Sum(e => e.DurationSeconds) / 60.0;
@@ -1101,7 +1255,9 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(uttId))
                 return JsonError("400 Bad Request", "Query parameters 'dir' and 'id' are required.");
 
-            string? clipPath = VoiceDatasetFoundry.ResolveSafeClipPath(dir, uttId);
+            string? clipPath;
+            try { clipPath = VoiceDatasetFoundry.ResolveSafeClipPath(dir, uttId); }
+            catch (FileNotFoundException) { return JsonError("404 Not Found", "Dataset manifest not found."); }
             if (clipPath == null)
                 return JsonError("404 Not Found", "Dataset clip not found.");
             return ("200 OK", "audio/wav", File.ReadAllBytes(clipPath));
@@ -1117,8 +1273,15 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             if (string.IsNullOrWhiteSpace(dir) || string.IsNullOrWhiteSpace(uttId))
                 return JsonError("400 Bad Request", "dataset_dir and utterance_id are required.");
 
-            var updated = VoiceDatasetFoundry.UpdateManifestEntry(dir, uttId, transcript, speaker);
-            return JsonOk(new { ok = true, entry = updated });
+            try
+            {
+                var updated = VoiceDatasetFoundry.UpdateManifestEntry(dir, uttId, transcript, speaker);
+                return JsonOk(new { ok = true, entry = updated });
+            }
+            catch (Exception ex) when (ex is FileNotFoundException or KeyNotFoundException)
+            {
+                return JsonError("404 Not Found", ex.Message);
+            }
         }
 
         if (method == "POST" && path == "/api/dataset/entry/delete")
@@ -1239,8 +1402,8 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
     public static HavenProbeResult ProbeHavenServer(string baseUrl)
     {
         string trimmed = string.IsNullOrWhiteSpace(baseUrl) ? "http://127.0.0.1:18799" : baseUrl.Trim().TrimEnd('/');
-        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out Uri? uri) || (uri.Scheme != "http" && uri.Scheme != "https"))
-            return new HavenProbeResult(trimmed, false, 0, 0, "Invalid URL scheme (only http/https supported).");
+        if (!IsAllowedLocalEndpointUrl(trimmed, out string urlErr))
+            return new HavenProbeResult(trimmed, false, 0, 0, $"Blocked URL: {urlErr}");
 
         string[] candidates = trimmed.EndsWith("/health", StringComparison.OrdinalIgnoreCase)
             ? [trimmed]
@@ -1307,7 +1470,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             targetPath = first?.FilePath;
         }
 
-        if (targetPath != null && File.Exists(targetPath))
+        if (targetPath != null && targetPath.EndsWith(".vfckpt", StringComparison.OrdinalIgnoreCase) && File.Exists(targetPath))
         {
             DateTime mtime = File.GetLastWriteTimeUtc(targetPath);
             if (_modelCache.TryGetValue(targetPath, out var cached) && cached.LastWriteUtc == mtime)
@@ -1347,7 +1510,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
     {
         var job = new VocalForgeJob
         {
-            Id = $"{kind}_{Guid.NewGuid():N}"[..16],
+            Id = $"{kind}_{Guid.NewGuid():N}",
             Kind = kind
         };
         _jobs[job.Id] = job;
@@ -1417,16 +1580,19 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
     private static (string Status, string ContentType, byte[] Body) JsonError(string status, string message) =>
         (status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonSerializer.Serialize(new { error = message })));
 
-    private static Task WriteJsonAsync(NetworkStream stream, string status, object payload, CancellationToken ct) =>
-        WriteResponseAsync(stream, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)), ct);
+    private static Task WriteJsonAsync(NetworkStream stream, string status, object payload, CancellationToken ct, string? corsOrigin = null) =>
+        WriteResponseAsync(stream, status, "application/json; charset=utf-8", Encoding.UTF8.GetBytes(JsonSerializer.Serialize(payload)), ct, corsOrigin);
 
-    private static async Task WriteResponseAsync(NetworkStream stream, string status, string contentType, byte[] bodyBytes, CancellationToken ct)
+    private static async Task WriteResponseAsync(NetworkStream stream, string status, string contentType, byte[] bodyBytes, CancellationToken ct, string? corsOrigin = null)
     {
+        string corsLines = !string.IsNullOrEmpty(corsOrigin)
+            ? $"Access-Control-Allow-Origin: {corsOrigin}\r\nVary: Origin\r\n"
+            : "Vary: Origin\r\n";
         string respHeaders =
             $"HTTP/1.1 {status}\r\n" +
             $"Content-Type: {contentType}\r\n" +
             $"Content-Length: {bodyBytes.Length}\r\n" +
-            $"Access-Control-Allow-Origin: *\r\n" +
+            corsLines +
             $"Access-Control-Allow-Methods: GET, POST, DELETE, OPTIONS\r\n" +
             $"Access-Control-Allow-Headers: Content-Type, Authorization, X-API-Key, X-File-Name, X-Gender, X-Save-As, X-Speaker, X-Transcript, X-Dataset-Dir, X-Pitch, X-Formant, X-Vibrato, X-Timbre-Blend, X-Ref-Path\r\n" +
             $"X-Content-Type-Options: nosniff\r\n" +

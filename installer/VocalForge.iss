@@ -74,19 +74,19 @@ Source: "{#StageDir}\RESELL_COMMERCIAL_LICENSE.md"; DestDir: "{app}"; Flags: ign
 Source: "{#StageDir}\SECURITY.md"; DestDir: "{app}"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\Vocal Forge"; Filename: "{app}\VocalForge.exe"; Comment: "Vocal Forge Sovereign Voice & Neural TTS Desktop Studio"
-Name: "{group}\Vocal Forge Web Studio (OpenAI TTS :18940)"; Filename: "{app}\vocal-forge.exe"; Parameters: "serve --open"; Comment: "Launch Vocal Forge Headless Web Studio & OpenAI /v1/audio/speech Server"
+Name: "{group}\Vocal Forge"; Filename: "{app}\VocalForge.exe"; WorkingDir: "{userdocs}\VocalForge"; Comment: "Vocal Forge Sovereign Voice & Neural TTS Desktop Studio"
+Name: "{group}\Vocal Forge Web Studio (OpenAI TTS :18940)"; Filename: "{app}\vocal-forge.exe"; Parameters: "serve --open"; WorkingDir: "{userdocs}\VocalForge"; Comment: "Launch Vocal Forge Headless Web Studio & OpenAI /v1/audio/speech Server"
 Name: "{group}\Uninstall Vocal Forge"; Filename: "{uninstallexe}"
-Name: "{autodesktop}\Vocal Forge"; Filename: "{app}\VocalForge.exe"; Tasks: desktopicon
+Name: "{autodesktop}\Vocal Forge"; Filename: "{app}\VocalForge.exe"; WorkingDir: "{userdocs}\VocalForge"; Tasks: desktopicon
 
 [Registry]
-Root: HKA; Subkey: "Software\Classes\.vfproj.json"; ValueType: string; ValueName: ""; ValueData: "VocalForge.Project"; Flags: uninsdeletevalue; Tasks: associateproj
+Root: HKA; Subkey: "Software\Classes\.vfproj"; ValueType: string; ValueName: ""; ValueData: "VocalForge.Project"; Flags: uninsdeletekey; Tasks: associateproj
 Root: HKA; Subkey: "Software\Classes\VocalForge.Project"; ValueType: string; ValueName: ""; ValueData: "Vocal Forge Project"; Flags: uninsdeletekey; Tasks: associateproj
 Root: HKA; Subkey: "Software\Classes\VocalForge.Project\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\VocalForge.exe,0"; Tasks: associateproj
 Root: HKA; Subkey: "Software\Classes\VocalForge.Project\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\VocalForge.exe"" ""%1"""; Tasks: associateproj
 
 [Run]
-Filename: "{app}\VocalForge.exe"; Description: "Launch Vocal Forge Studio"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\VocalForge.exe"; WorkingDir: "{userdocs}\VocalForge"; Description: "Launch Vocal Forge Studio"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 procedure EnvAddPath(PathToAdd: string);

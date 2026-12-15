@@ -654,6 +654,15 @@ function authHeaders(extra = {}) {
   const k = document.getElementById('api-key-input')?.value?.trim();
   return k ? { ...extra, Authorization: 'Bearer ' + k } : extra;
 }
+function withApiKeyUrl(url) {
+  const k = document.getElementById('api-key-input')?.value?.trim();
+  if (!k || !url) return url;
+  return url + (url.includes('?') ? '&' : '?') + 'api_key=' + encodeURIComponent(k);
+}
+function parseFinite(raw, fallback) {
+  const n = parseFloat(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
 async function apiJson(url, opts = {}) {
   const res = await fetch(url, { ...opts, headers: authHeaders(opts.headers || {}) });
   const data = await res.json();
@@ -893,7 +902,7 @@ async function refreshJobs() {
     const tbody = document.getElementById('jobs-tbody');
     if (!jobs.length) {
       tbody.innerHTML = '<tr><td colspan="5" class="muted">No background jobs yet.</td></tr>';
-      return;
+      return [];
     }
     tbody.innerHTML = jobs.map(j => {
       const badgeCls = j.status === 'completed' ? 'b-ok' : (j.status === 'failed' ? 'b-err' : (j.status === 'running' ? 'b-info' : 'b-warn'));
@@ -1133,7 +1142,7 @@ document.getElementById('btn-mic-stop').addEventListener('click', async () => {
     const spk = document.getElementById('mic-speaker').value.trim() || 'default';
     const txt = document.getElementById('mic-transcript').value.trim();
     const dir = document.getElementById('mic-dir').value.trim();
-    const hdrs = { 'Content-Type': 'audio/wav', 'X-Speaker': spk, 'X-Transcript': encodeURIComponent(txt) };
+    const hdrs = { 'Content-Type': 'audio/wav', 'X-Speaker': encodeURIComponent(spk), 'X-Transcript': encodeURIComponent(txt) };
     if (dir) hdrs['X-Dataset-Dir'] = encodeURIComponent(dir);
 
     const res = await fetch('/api/mic/save', { method: 'POST', headers: authHeaders(hdrs), body: wavBuf });
@@ -1143,7 +1152,7 @@ document.getElementById('btn-mic-stop').addEventListener('click', async () => {
     micSavedDir = data.dataset_root || '';
     micCapturedClips.unshift(data);
     const pl = document.getElementById('mic-player');
-    pl.src = data.audio_url; pl.style.display = 'block';
+    pl.src = withApiKeyUrl(data.audio_url); pl.style.display = 'block';
     const mc = document.getElementById('mic-mel-canvas');
     mc.style.display = 'block';
     drawMelHeatmap(mc, data.mel_rows, data.mel_cols, data.mel_heatmap_base64, data.f0_contour_hz);
@@ -1241,10 +1250,10 @@ document.getElementById('btn-curate').addEventListener('click', async () => {
     const body = {
       source_dir: document.getElementById('fd-src').value.trim(),
       output_dir: document.getElementById('fd-dst').value.trim(),
-      min_clip_sec: parseFloat(document.getElementById('fd-min').value) || 1.2,
-      max_clip_sec: parseFloat(document.getElementById('fd-max').value) || 12.0,
-      silence_threshold_dbfs: parseFloat(document.getElementById('fd-sil').value) || -38,
-      min_snr_db: parseFloat(document.getElementById('fd-snr').value) || 12,
+      min_clip_sec: parseFinite(document.getElementById('fd-min').value, 1.2),
+      max_clip_sec: parseFinite(document.getElementById('fd-max').value, 12.0),
+      silence_threshold_dbfs: parseFinite(document.getElementById('fd-sil').value, -38),
+      min_snr_db: parseFinite(document.getElementById('fd-snr').value, 12),
       pack_tar: document.getElementById('fd-tar').checked,
       enforce_min_snr: document.getElementById('fd-enfsnr').checked,
       default_speaker: document.getElementById('fd-spk').value.trim() || null,
@@ -1413,7 +1422,7 @@ document.getElementById('rev-list')?.addEventListener('click', async e => {
     const dir = document.getElementById('rev-dir')?.value?.trim();
     const uttId = playBtn.dataset.revPlay;
     const player = document.getElementById('rev-player');
-    const url = `/api/dataset/clip?dir=${encodeURIComponent(dir)}&id=${encodeURIComponent(uttId)}&_t=${Date.now()}`;
+    const url = withApiKeyUrl(`/api/dataset/clip?dir=${encodeURIComponent(dir)}&id=${encodeURIComponent(uttId)}&_t=${Date.now()}`);
     player.src = url;
     player.style.display = 'block';
     player.play().catch(() => {});
@@ -1458,20 +1467,22 @@ function renderTrainJobState(job) {
   if (job.preview_audio_url) {
     const pl = document.getElementById('tr-preview');
     if (pl.dataset.loaded !== job.preview_audio_url) {
-      pl.src = job.preview_audio_url;
+      pl.src = withApiKeyUrl(job.preview_audio_url);
       pl.dataset.loaded = job.preview_audio_url;
       pl.style.display = 'block';
     }
   }
 }
 
+let jobPollBusy = false;
 function ensureJobPolling() {
   if (jobPollTimer) return;
   jobPollTimer = setInterval(async () => {
-    await refreshJobs();
+    if (jobPollBusy) return;
+    jobPollBusy = true;
     try {
-      const data = await apiJson('/api/jobs');
-      const anyRunning = (data.jobs || []).some(j => j.status === 'running');
+      const jobs = await refreshJobs();
+      const anyRunning = jobs.some(j => j.status === 'running');
       if (!anyRunning) {
         clearInterval(jobPollTimer);
         jobPollTimer = null;
@@ -1479,6 +1490,7 @@ function ensureJobPolling() {
         await refreshOverview();
       }
     } catch {}
+    finally { jobPollBusy = false; }
   }, 750);
 }
 
@@ -1714,7 +1726,7 @@ async function uploadWavForConvert(file) {
     const buf = await file.arrayBuffer();
     const hdrs = {
       'Content-Type': 'application/octet-stream',
-      'X-File-Name': file.name,
+      'X-File-Name': encodeURIComponent(file.name),
       'X-Pitch': document.getElementById('vc-pitch').value,
       'X-Formant': document.getElementById('vc-formant').value,
       'X-Vibrato': document.getElementById('vc-vib').value,
@@ -1739,10 +1751,10 @@ document.getElementById('btn-vc-run').addEventListener('click', async () => {
       body: JSON.stringify({
         source_path: document.getElementById('vc-src').value.trim(),
         reference_path: document.getElementById('vc-ref').value.trim() || null,
-        pitch_semitones: parseFloat(document.getElementById('vc-pitch').value) || 0,
-        formant_semitones: parseFloat(document.getElementById('vc-formant').value) || 0,
-        vibrato_depth: parseFloat(document.getElementById('vc-vib').value) || 0,
-        timbre_blend: parseFloat(document.getElementById('vc-blend').value) || 0.55,
+        pitch_semitones: parseFinite(document.getElementById('vc-pitch').value, 0),
+        formant_semitones: parseFinite(document.getElementById('vc-formant').value, 0),
+        vibrato_depth: parseFinite(document.getElementById('vc-vib').value, 0),
+        timbre_blend: parseFinite(document.getElementById('vc-blend').value, 0.55),
         mastering: true
       })
     });
@@ -1919,6 +1931,12 @@ vocal-forge verify ./my_voice/out/my_voice-q8_0.gguf
 
 # 6. Repack POSIX .tar shard after reviewing/editing transcripts in manifest.jsonl
 vocal-forge repack ./my_voice/dataset_24k`;
+
+document.getElementById('api-key-input')?.addEventListener('change', () => {
+  refreshOverview();
+  loadBlueprints();
+  refreshVoicePresets();
+});
 
 refreshOverview();
 loadBlueprints();

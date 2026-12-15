@@ -22,8 +22,9 @@ public static class NativeWavCodec
         ".wav", ".m4a", ".mp3", ".flac", ".ogg", ".opus", ".aac", ".webm", ".wma"
     };
 
+    private static readonly object FfmpegLock = new();
     private static string? _cachedFfmpegPath;
-    private static bool _ffmpegSearched;
+    private static volatile bool _ffmpegSearched;
 
     public static bool IsSupportedAudioExtension(string? path)
     {
@@ -35,45 +36,52 @@ public static class NativeWavCodec
     public static string? FindFfmpegPath()
     {
         if (_ffmpegSearched) return _cachedFfmpegPath;
-        _ffmpegSearched = true;
-
-        bool isWin = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
-        string exeName = isWin ? "ffmpeg.exe" : "ffmpeg";
-
-        string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
-        foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        lock (FfmpegLock)
         {
-            try
+            if (_ffmpegSearched) return _cachedFfmpegPath;
+
+            bool isWin = RuntimeInformation.IsOSPlatform(OSPlatform.Windows);
+            string exeName = isWin ? "ffmpeg.exe" : "ffmpeg";
+            string? found = null;
+
+            string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+            foreach (string dir in pathEnv.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             {
-                string candidate = Path.Combine(dir, exeName);
-                if (File.Exists(candidate))
+                try
                 {
-                    _cachedFfmpegPath = Path.GetFullPath(candidate);
-                    return _cachedFfmpegPath;
+                    string candidate = Path.Combine(dir, exeName);
+                    if (File.Exists(candidate))
+                    {
+                        found = Path.GetFullPath(candidate);
+                        break;
+                    }
+                }
+                catch { }
+            }
+
+            if (found == null && isWin)
+            {
+                string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
+                string[] extra =
+                [
+                    Path.Combine(localApp, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
+                    @"C:\ffmpeg\bin\ffmpeg.exe",
+                    @"C:\Program Files\ffmpeg\bin\ffmpeg.exe"
+                ];
+                foreach (string c in extra)
+                {
+                    if (File.Exists(c))
+                    {
+                        found = Path.GetFullPath(c);
+                        break;
+                    }
                 }
             }
-            catch { }
-        }
 
-        if (isWin)
-        {
-            string localApp = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-            string[] extra =
-            [
-                Path.Combine(localApp, "Microsoft", "WinGet", "Links", "ffmpeg.exe"),
-                @"C:\ffmpeg\bin\ffmpeg.exe",
-                @"C:\Program Files\ffmpeg\bin\ffmpeg.exe"
-            ];
-            foreach (string c in extra)
-            {
-                if (File.Exists(c))
-                {
-                    _cachedFfmpegPath = Path.GetFullPath(c);
-                    return _cachedFfmpegPath;
-                }
-            }
+            _cachedFfmpegPath = found;
+            _ffmpegSearched = true;
+            return _cachedFfmpegPath;
         }
-        return null;
     }
 
     /// <summary>
@@ -151,12 +159,15 @@ public static class NativeWavCodec
             psi.ArgumentList.Add(outWav);
 
             using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to launch ffmpeg.");
-            string stderr = proc.StandardError.ReadToEnd();
+            var stdoutTask = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
             if (!proc.WaitForExit(45_000))
             {
                 try { proc.Kill(entireProcessTree: true); } catch { }
                 throw new TimeoutException("ffmpeg audio decode timed out after 45 seconds.");
             }
+            string stderr = stderrTask.GetAwaiter().GetResult();
+            _ = stdoutTask.GetAwaiter().GetResult();
             if (proc.ExitCode != 0 || !File.Exists(outWav))
                 throw new InvalidDataException($"ffmpeg failed to decode '{Path.GetFileName(inputPath)}': {stderr.Trim()}");
 
@@ -196,11 +207,22 @@ public static class NativeWavCodec
             int iPos = (int)pos;
             var chunkId = bytes.Slice(iPos, 4);
             uint rawChunkSize = BinaryPrimitives.ReadUInt32LittleEndian(bytes.Slice(iPos + 4, 4));
-            if (rawChunkSize > int.MaxValue)
-                throw new InvalidDataException("Corrupt WAV chunk length exceeds 2 GB.");
-
-            int chunkSize = (int)rawChunkSize;
             long payloadStart = pos + 8;
+            int chunkSize;
+            if (rawChunkSize == 0xFFFFFFFFu && chunkId.SequenceEqual("data"u8))
+            {
+                // Streaming/piped WAV uses 0xFFFFFFFF placeholder for data length -> consume remaining bytes
+                chunkSize = (int)Math.Max(0L, bytes.Length - payloadStart);
+            }
+            else if (rawChunkSize > int.MaxValue)
+            {
+                throw new InvalidDataException("Corrupt WAV chunk length exceeds 2 GB.");
+            }
+            else
+            {
+                chunkSize = (int)rawChunkSize;
+            }
+
             int available = (int)Math.Max(0L, Math.Min(chunkSize, bytes.Length - payloadStart));
             var payload = bytes.Slice((int)payloadStart, available);
 
@@ -224,10 +246,10 @@ public static class NativeWavCodec
                 hasData = true;
             }
 
-            // Chunks are word-aligned (padded to even byte boundaries)
+            // Chunks are word-aligned (padded to even byte boundaries); 0-byte chunks (JUNK/PAD ) are valid
             long padded = (long)chunkSize + (chunkSize & 1);
             long nextPos = payloadStart + padded;
-            if (nextPos <= payloadStart || nextPos > bytes.Length) break;
+            if (nextPos < payloadStart || nextPos > bytes.Length) break;
             pos = nextPos;
         }
 
@@ -342,6 +364,7 @@ public static class NativeWavCodec
         if (srcRate <= 0 || dstRate <= 0)
             throw new ArgumentOutOfRangeException(nameof(dstRate), "Sample rates must be positive.");
 
+        halfLobes = Math.Clamp(halfLobes, 1, 64);
         double ratio = (double)srcRate / dstRate;
         int outLen = Math.Max(1, (int)Math.Round(src.Length / ratio));
         float[] dst = new float[outLen];
@@ -431,8 +454,13 @@ public static class NativeWavCodec
         float[] outBuf = src.ToArray();
         if (outBuf.Length == 0) return outBuf;
 
+        // Sanitize NaN/Inf samples before DC removal so one corrupt sample cannot poison the entire clip
         double mean = 0.0;
-        for (int i = 0; i < outBuf.Length; i++) mean += outBuf[i];
+        for (int i = 0; i < outBuf.Length; i++)
+        {
+            if (!float.IsFinite(outBuf[i])) outBuf[i] = 0f;
+            mean += outBuf[i];
+        }
         mean /= outBuf.Length;
         for (int i = 0; i < outBuf.Length; i++) outBuf[i] -= (float)mean;
 
@@ -441,16 +469,18 @@ public static class NativeWavCodec
         {
             float targetRms = ScalarMath.DbfsToLinear(targetRmsDbfs);
             float gain = Math.Min(targetRms / rms, 32f);
+            float knee = peakCeiling * 0.85f;
+            float headroom = Math.Max(1e-4f, peakCeiling - knee);
             for (int i = 0; i < outBuf.Length; i++)
             {
                 float v = outBuf[i] * gain;
-                if (MathF.Abs(v) > peakCeiling)
+                float av = MathF.Abs(v);
+                if (av > knee)
                 {
-                    // Soft-knee tanh limiting above 85% of ceiling prevents hard digital clipping
-                    float knee = peakCeiling * 0.85f;
+                    // C1-continuous soft-knee tanh limiting above 85% of ceiling (no step discontinuity at peakCeiling)
                     float sign = MathF.Sign(v);
-                    float excess = (MathF.Abs(v) - knee) / Math.Max(1e-4f, peakCeiling - knee);
-                    v = sign * (knee + (peakCeiling - knee) * MathF.Tanh(excess));
+                    float excess = (av - knee) / headroom;
+                    v = sign * (knee + headroom * MathF.Tanh(excess));
                 }
                 outBuf[i] = v;
             }

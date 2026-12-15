@@ -1,6 +1,7 @@
 // Copyright (C) 2026 Daniel Elliott / Barrer Software. All rights reserved.
 // SPDX-License-Identifier: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial
 
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -22,7 +23,11 @@ public static class VoiceDatasetFoundry
         "#recycle", "@eaDir", "$RECYCLE.BIN", "System Volume Information", ".git", "node_modules", "staging", "output"
     };
 
-    private static readonly HttpClient SharedHttp = new() { Timeout = TimeSpan.FromSeconds(45) };
+    private static readonly HttpClient SharedHttp = new(new HttpClientHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(45) };
+    private static readonly ConcurrentDictionary<string, object> ManifestLocks = new(StringComparer.OrdinalIgnoreCase);
+
+    private static object GetManifestLock(string datasetDir) =>
+        ManifestLocks.GetOrAdd(Path.GetFullPath(datasetDir), _ => new object());
 
     public static List<SpeechSegment> SliceOnSilence(
         ReadOnlySpan<float> mono,
@@ -51,9 +56,13 @@ public static class VoiceDatasetFoundry
         }
         Array.Sort(sorted);
         float noiseFloorDb = sorted[(int)(frameCount * 0.10)];
-        float dynamicThresh = MathF.Max(silenceThresholdDbfs, noiseFloorDb + 8.0f);
         float peakDb = sorted[frameCount - 1];
-        if (dynamicThresh > peakDb - 4.0f) dynamicThresh = peakDb - 6.0f;
+        // Pure digital silence / room tone below floor must NOT be promoted into active speech
+        if (peakDb < silenceThresholdDbfs + 2.0f)
+            return segments;
+        float dynamicThresh = MathF.Max(silenceThresholdDbfs, noiseFloorDb + 8.0f);
+        if (dynamicThresh > peakDb - 4.0f)
+            dynamicThresh = MathF.Max(silenceThresholdDbfs, peakDb - 6.0f);
 
         bool[] active = new bool[frameCount];
         for (int f = 0; f < frameCount; f++) active[f] = frameDbfs[f] >= dynamicThresh;
@@ -180,6 +189,7 @@ public static class VoiceDatasetFoundry
         string fullSourceRoot = Path.GetFullPath(sourceDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
         List<string> wavFiles = EnumerateWavSafe(sourceDir);
         HashSet<string> seenHashes = new(StringComparer.Ordinal);
+        HashSet<string> usedUttIds = new(StringComparer.OrdinalIgnoreCase);
         HashSet<string> speakersFound = new(StringComparer.OrdinalIgnoreCase);
         List<DatasetManifestEntry> entries = new();
         List<RejectedAudioRecord> rejections = new();
@@ -195,6 +205,12 @@ public static class VoiceDatasetFoundry
             try
             {
                 WavAudioData raw = NativeWavCodec.ReadAudioFile(file);
+                if (raw.DurationSeconds < config.MinClipSec || raw.MonoSamples.Length == 0)
+                {
+                    rejections.Add(new RejectedAudioRecord(file, $"Clip shorter than MinClipSec ({raw.DurationSeconds:F2}s < {config.MinClipSec:F2}s)"));
+                    continue;
+                }
+
                 float[] resampled = raw.SampleRate == config.SampleRate
                     ? raw.MonoSamples
                     : NativeWavCodec.ResampleSinc(raw.MonoSamples, raw.SampleRate, config.SampleRate);
@@ -213,10 +229,10 @@ public static class VoiceDatasetFoundry
                         mergeGapSec: options.MergeGapSec)
                     : [new SpeechSegment(0, 0.0, (double)resampled.Length / config.SampleRate, (double)resampled.Length / config.SampleRate, ScalarMath.LinearToDbfs(ScalarMath.Rms(resampled)), 0f, resampled)];
 
-                if (segments.Count == 0 && (double)resampled.Length / config.SampleRate >= config.MinClipSec)
+                if (segments.Count == 0)
                 {
-                    segments.Add(new SpeechSegment(0, 0, (double)resampled.Length / config.SampleRate, (double)resampled.Length / config.SampleRate, ScalarMath.LinearToDbfs(ScalarMath.Rms(resampled)), 0f, resampled));
-                    wasSliced = false;
+                    rejections.Add(new RejectedAudioRecord(file, "No active speech segments detected above silence threshold."));
+                    continue;
                 }
 
                 string stem = SanitizeStem(Path.GetFileNameWithoutExtension(file));
@@ -242,7 +258,15 @@ public static class VoiceDatasetFoundry
                         continue;
                     }
 
-                    string uttId = segments.Count == 1 ? $"{spkPrefix}{stem}" : $"{spkPrefix}{stem}_{seg.Index:D4}";
+                    string baseUttId = segments.Count == 1 ? $"{spkPrefix}{stem}" : $"{spkPrefix}{stem}_{seg.Index:D4}";
+                    if (baseUttId.Length > 78) baseUttId = baseUttId[..78];
+                    string uttId = baseUttId;
+                    int collision = 2;
+                    while (!usedUttIds.Add(uttId))
+                    {
+                        string suffix = $"_{collision++}";
+                        uttId = (baseUttId.Length + suffix.Length > 84 ? baseUttId[..(84 - suffix.Length)] : baseUttId) + suffix;
+                    }
                     string relPath = $"wavs/{uttId}.wav";
                     string fullOutPath = Path.Combine(outputDir, "wavs", $"{uttId}.wav");
                     NativeWavCodec.WriteWavPcm16(fullOutPath, norm, config.SampleRate);
@@ -251,7 +275,7 @@ public static class VoiceDatasetFoundry
                     string transcriptSource = baseSource;
 
                     // When slicing a long recording into multiple clips, try optional Whisper/Haven ASR first,
-                    // otherwise flag as 'needs_review' rather than mislabeling every slice with the entire file's transcript.
+                    // otherwise clear transcript and flag 'needs_review' rather than mislabeling every slice with the whole file's transcript.
                     if (wasSliced && segments.Count > 1)
                     {
                         string? asrText = TryAutoTranscribe(fullOutPath, options, ct);
@@ -262,8 +286,7 @@ public static class VoiceDatasetFoundry
                         }
                         else
                         {
-                            if (baseSource is "filename" or "needs_review")
-                                segTranscript = "";
+                            segTranscript = "";
                             transcriptSource = "needs_review";
                         }
                     }
@@ -437,9 +460,10 @@ public static class VoiceDatasetFoundry
                     }
                     string text = stdoutTask.GetAwaiter().GetResult().Trim();
                     _ = stderrTask.GetAwaiter().GetResult();
-                    if (!string.IsNullOrWhiteSpace(text)) return text;
+                    if (proc.ExitCode == 0 && !string.IsNullOrWhiteSpace(text)) return text;
                 }
             }
+            catch (OperationCanceledException) { throw; }
             catch { /* graceful fallback */ }
         }
 
@@ -581,7 +605,7 @@ public static class VoiceDatasetFoundry
             return null;
 
         string candidate = Path.GetFullPath(Path.Combine(fullDir, match.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar)));
-        if (!candidate.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase))
+        if (!candidate.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) || !candidate.EndsWith(".wav", StringComparison.OrdinalIgnoreCase))
             return null;
         return File.Exists(candidate) ? candidate : null;
     }
@@ -593,98 +617,107 @@ public static class VoiceDatasetFoundry
         string? newSpeakerId = null)
     {
         string fullDir = Path.GetFullPath(datasetDir);
-        var entries = LoadManifestEntries(fullDir);
-        int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
-        if (idx < 0)
-            throw new KeyNotFoundException($"Utterance '{utteranceId}' not found in manifest.jsonl.");
-
-        var cur = entries[idx];
-        string cleanTranscript = (newTranscript ?? "").Trim();
-        string cleanSpeaker = !string.IsNullOrWhiteSpace(newSpeakerId)
-            ? SanitizeStem(newSpeakerId.Trim())
-            : cur.SpeakerId;
-
-        var (phonemes, tokenIds) = string.IsNullOrWhiteSpace(cleanTranscript)
-            ? ("<bos> <unk> <eos>", new[] { 1, 3, 2 })
-            : CleanRoomG2p.Encode(cleanTranscript);
-
-        string source = string.IsNullOrWhiteSpace(cleanTranscript) ? "needs_review" : "verified";
-        var updated = cur with
+        lock (GetManifestLock(fullDir))
         {
-            Transcript = cleanTranscript,
-            Phonemes = phonemes,
-            TokenIds = tokenIds,
-            SpeakerId = cleanSpeaker,
-            TranscriptSource = source
-        };
+            var entries = LoadManifestEntries(fullDir);
+            int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
+            if (idx < 0)
+                throw new KeyNotFoundException($"Utterance '{utteranceId}' not found in manifest.jsonl.");
 
-        entries[idx] = updated;
-        WriteManifestAtomic(fullDir, entries);
-        return updated;
+            var cur = entries[idx];
+            string cleanTranscript = (newTranscript ?? "").Trim();
+            string cleanSpeaker = !string.IsNullOrWhiteSpace(newSpeakerId)
+                ? SanitizeStem(newSpeakerId.Trim())
+                : cur.SpeakerId;
+
+            var (phonemes, tokenIds) = string.IsNullOrWhiteSpace(cleanTranscript)
+                ? ("<bos> <unk> <eos>", new[] { 1, 3, 2 })
+                : CleanRoomG2p.Encode(cleanTranscript);
+
+            string source = string.IsNullOrWhiteSpace(cleanTranscript) ? "needs_review" : "verified";
+            var updated = cur with
+            {
+                Transcript = cleanTranscript,
+                Phonemes = phonemes,
+                TokenIds = tokenIds,
+                SpeakerId = cleanSpeaker,
+                TranscriptSource = source
+            };
+
+            entries[idx] = updated;
+            WriteManifestAtomic(fullDir, entries);
+            return updated;
+        }
     }
 
     public static bool DeleteManifestEntry(string datasetDir, string utteranceId, bool deleteAudioFile = true)
     {
         string fullDir = Path.GetFullPath(datasetDir);
         string dirPrefix = fullDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        var entries = LoadManifestEntries(fullDir);
-        int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
-        if (idx < 0) return false;
-
-        var removed = entries[idx];
-        entries.RemoveAt(idx);
-        WriteManifestAtomic(fullDir, entries);
-
-        if (deleteAudioFile && !string.IsNullOrWhiteSpace(removed.AudioRelativePath))
+        lock (GetManifestLock(fullDir))
         {
-            try
+            var entries = LoadManifestEntries(fullDir);
+            int idx = entries.FindIndex(e => string.Equals(e.UtteranceId, utteranceId, StringComparison.Ordinal));
+            if (idx < 0) return false;
+
+            var removed = entries[idx];
+            entries.RemoveAt(idx);
+            WriteManifestAtomic(fullDir, entries);
+
+            if (deleteAudioFile && !string.IsNullOrWhiteSpace(removed.AudioRelativePath))
             {
-                string wavPath = Path.GetFullPath(Path.Combine(fullDir, removed.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar)));
-                if (wavPath.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) && File.Exists(wavPath))
-                    File.Delete(wavPath);
+                try
+                {
+                    string wavPath = Path.GetFullPath(Path.Combine(fullDir, removed.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar)));
+                    if (wavPath.StartsWith(dirPrefix, StringComparison.OrdinalIgnoreCase) && wavPath.EndsWith(".wav", StringComparison.OrdinalIgnoreCase) && File.Exists(wavPath))
+                        File.Delete(wavPath);
+                }
+                catch { }
             }
-            catch { }
+            return true;
         }
-        return true;
     }
 
     public static DatasetRepackReport RepackDatasetTar(string datasetDir, Action<string>? log = null)
     {
         string fullDir = Path.GetFullPath(datasetDir);
-        var entries = LoadManifestEntries(fullDir);
-        var valid = new List<DatasetManifestEntry>(entries.Count);
-        foreach (var e in entries)
+        lock (GetManifestLock(fullDir))
         {
-            string fullWav = Path.Combine(fullDir, e.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar));
-            if (File.Exists(fullWav))
-                valid.Add(e);
+            var entries = LoadManifestEntries(fullDir);
+            var valid = new List<DatasetManifestEntry>(entries.Count);
+            foreach (var e in entries)
+            {
+                string fullWav = Path.Combine(fullDir, e.AudioRelativePath.Replace('/', Path.DirectorySeparatorChar));
+                if (File.Exists(fullWav))
+                    valid.Add(e);
+            }
+
+            if (valid.Count != entries.Count)
+                WriteManifestAtomic(fullDir, valid);
+
+            File.WriteAllText(Path.Combine(fullDir, "vocab.json"), CleanRoomG2p.ExportVocabJson(), Encoding.UTF8);
+
+            string tarPath = Path.Combine(fullDir, "dataset-000000.tar");
+            string tmpTar = $"{tarPath}.tmp.{Guid.NewGuid():N}";
+            try
+            {
+                WriteUstarTarShard(fullDir, valid, tmpTar);
+                File.Move(tmpTar, tarPath, overwrite: true);
+            }
+            catch
+            {
+                try { if (File.Exists(tmpTar)) File.Delete(tmpTar); } catch { }
+                throw;
+            }
+
+            int needsReview = valid.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
+            int verified = valid.Count - needsReview;
+            double totalMin = valid.Sum(e => e.DurationSeconds) / 60.0;
+            long tarBytes = new FileInfo(tarPath).Length;
+            log?.Invoke($"Repacked {valid.Count} clip(s) ({verified} transcribed, {needsReview} needs_review, {totalMin:F2} min) -> {tarPath} ({tarBytes / 1024.0:F1} KB)");
+
+            return new DatasetRepackReport(fullDir, valid.Count, verified, needsReview, totalMin, tarPath, tarBytes);
         }
-
-        if (valid.Count != entries.Count)
-            WriteManifestAtomic(fullDir, valid);
-
-        File.WriteAllText(Path.Combine(fullDir, "vocab.json"), CleanRoomG2p.ExportVocabJson(), Encoding.UTF8);
-
-        string tarPath = Path.Combine(fullDir, "dataset-000000.tar");
-        string tmpTar = $"{tarPath}.tmp.{Guid.NewGuid():N}";
-        try
-        {
-            WriteUstarTarShard(fullDir, valid, tmpTar);
-            File.Move(tmpTar, tarPath, overwrite: true);
-        }
-        catch
-        {
-            try { if (File.Exists(tmpTar)) File.Delete(tmpTar); } catch { }
-            throw;
-        }
-
-        int needsReview = valid.Count(e => string.Equals(e.TranscriptSource, "needs_review", StringComparison.OrdinalIgnoreCase));
-        int verified = valid.Count - needsReview;
-        double totalMin = valid.Sum(e => e.DurationSeconds) / 60.0;
-        long tarBytes = new FileInfo(tarPath).Length;
-        log?.Invoke($"Repacked {valid.Count} clip(s) ({verified} transcribed, {needsReview} needs_review, {totalMin:F2} min) -> {tarPath} ({tarBytes / 1024.0:F1} KB)");
-
-        return new DatasetRepackReport(fullDir, valid.Count, verified, needsReview, totalMin, tarPath, tarBytes);
     }
 
     private static void WriteManifestAtomic(string datasetDir, IReadOnlyList<DatasetManifestEntry> entries)

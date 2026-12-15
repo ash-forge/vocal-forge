@@ -99,12 +99,14 @@ public static class VocalBlueprint
             targetHw);
     }
 
+    private static readonly UTF8Encoding Utf8NoBom = new(encoderShouldEmitUTF8Identifier: false);
+
     public static void SaveProject(string path, VocalBlueprintConfig cfg)
     {
         string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         string json = JsonSerializer.Serialize(cfg, new JsonSerializerOptions { WriteIndented = true });
-        File.WriteAllText(path, json, Encoding.UTF8);
+        File.WriteAllText(path, json, Utf8NoBom);
     }
 
     public static VocalBlueprintConfig LoadProject(string path)
@@ -157,8 +159,8 @@ public static class VocalBlueprint
         var ci = CultureInfo.InvariantCulture;
         string path = Path.Combine(outDir, "train_vocal_kernel.py");
         Directory.CreateDirectory(outDir);
-        string escapedDataDir = datasetDir.Replace("\\", "\\\\").Replace("\"", "\\\"");
-        string escapedOutDir = outDir.Replace("\\", "\\\\").Replace("\"", "\\\"");
+        string escapedDataDir = EscapePyString(datasetDir);
+        string escapedOutDir = EscapePyString(outDir);
         string useLora = cfg.Architecture == VocalModelArchitecture.SingingTimbreLora ? "True" : "False";
 
         string script = $$"""
@@ -279,22 +281,26 @@ class VocalManifestDataset(Dataset):
         return mel, tokens, spk_id, f0
 
 
-def collate_vocal_batch(batch):
-    max_t = max(x[0].size(0) for x in batch)
-    max_tok = max(x[1].size(0) for x in batch)
-    b = len(batch)
-    mels = torch.zeros(b, max_t, CFG["mel_bins"], dtype=torch.float32)
-    mel_mask = torch.zeros(b, max_t, dtype=torch.float32)
-    toks = torch.zeros(b, max_tok, dtype=torch.long)
-    spks = torch.zeros(b, dtype=torch.long)
-    f0s = torch.zeros(b, dtype=torch.float32)
-    for i, (mel, tok, spk, f0) in enumerate(batch):
-        mels[i, : mel.size(0)] = mel
-        mel_mask[i, : mel.size(0)] = 1.0
-        toks[i, : tok.size(0)] = tok
-        spks[i] = spk
-        f0s[i] = math.log2(max(50.0, f0) / 180.0)
-    return mels, mel_mask, toks, spks, f0s
+def make_collate_fn(static_frames: int = 0, static_tokens: int = 0):
+    def collate_vocal_batch(batch):
+        max_t = static_frames if static_frames > 0 else max(x[0].size(0) for x in batch)
+        max_tok = static_tokens if static_tokens > 0 else max(x[1].size(0) for x in batch)
+        b = len(batch)
+        mels = torch.zeros(b, max_t, CFG["mel_bins"], dtype=torch.float32)
+        mel_mask = torch.zeros(b, max_t, dtype=torch.float32)
+        toks = torch.zeros(b, max_tok, dtype=torch.long)
+        spks = torch.zeros(b, dtype=torch.long)
+        f0s = torch.zeros(b, dtype=torch.float32)
+        for i, (mel, tok, spk, f0) in enumerate(batch):
+            t_len = min(mel.size(0), max_t)
+            k_len = min(tok.size(0), max_tok)
+            mels[i, :t_len] = mel[:t_len]
+            mel_mask[i, :t_len] = 1.0
+            toks[i, :k_len] = tok[:k_len]
+            spks[i] = spk
+            f0s[i] = math.log2(max(50.0, f0) / 180.0)
+        return mels, mel_mask, toks, spks, f0s
+    return collate_vocal_batch
 
 
 class LoRALinear(nn.Module):
@@ -325,12 +331,12 @@ class FlowBlock(nn.Module):
         self.ffn_down = lin(dim * 4, dim)
         self.ada_mod = nn.Sequential(nn.SiLU(), nn.Linear(dim, dim * 2))
 
-    def forward(self, x, text_ctx, cond_vec):
+    def forward(self, x, text_ctx, cond_vec, mel_key_pad_mask=None, text_key_pad_mask=None):
         shift, scale = self.ada_mod(cond_vec).unsqueeze(1).chunk(2, dim=-1)
         h = self.norm1(x) * (1.0 + scale) + shift
-        x = x + self.self_attn(h, h, h, need_weights=False)[0]
+        x = x + self.self_attn(h, h, h, key_padding_mask=mel_key_pad_mask, need_weights=False)[0]
         hc = self.norm_cross(x)
-        x = x + self.cross_attn(hc, text_ctx, text_ctx, need_weights=False)[0]
+        x = x + self.cross_attn(hc, text_ctx, text_ctx, key_padding_mask=text_key_pad_mask, need_weights=False)[0]
         hf = self.norm2(x)
         x = x + self.ffn_down(F.silu(self.ffn_gate(hf)) * self.ffn_up(hf))
         return x
@@ -366,22 +372,25 @@ class HavenVocalFlow(nn.Module):
         pe[:, 1::2] = torch.cos(pos * div[: pe[:, 1::2].size(1)])
         return pe.unsqueeze(0)
 
-    def forward(self, xt, t, tokens, speaker_ids=None, f0_norm=None):
+    def forward(self, xt, t, tokens, speaker_ids=None, f0_norm=None, mel_mask=None):
         b, seq_len, _ = xt.shape
         if speaker_ids is None:
             speaker_ids = torch.zeros(b, dtype=torch.long, device=xt.device)
         if f0_norm is None:
             f0_norm = torch.zeros(b, dtype=xt.dtype, device=xt.device)
 
+        tok_pad_mask = (tokens == 0)
+        mel_pad_mask = (mel_mask < 0.5) if mel_mask is not None else None
+
         txt_pos = self._pos_embed(tokens.size(1), CFG["hidden_dim"], xt.device, xt.dtype)
-        text_ctx = self.txt_enc(self.txt_emb(tokens) + txt_pos)
+        text_ctx = self.txt_enc(self.txt_emb(tokens) + txt_pos, src_key_padding_mask=tok_pad_mask)
 
         spk_feat = torch.cat([self.spk_emb(speaker_ids), f0_norm.view(-1, 1)], dim=-1)
         cond_vec = self.t_proj(self._time_embed(t)) + self.spk_proj(spk_feat)
 
         h = self.mel_in(xt) + self._pos_embed(seq_len, CFG["hidden_dim"], xt.device, xt.dtype)
         for blk in self.blocks:
-            h = blk(h, text_ctx, cond_vec)
+            h = blk(h, text_ctx, cond_vec, mel_key_pad_mask=mel_pad_mask, text_key_pad_mask=tok_pad_mask)
         return self.vel_out(self.final_norm(h))
 
 
@@ -420,22 +429,52 @@ class HavenNeuralVocoder(nn.Module):
         return torch.tanh(self.conv_post(F.leaky_relu(x, 0.1))).squeeze(1)
 
 
-def multi_res_stft_loss(pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-    loss = F.l1_loss(pred, target)
-    for n_fft, hop in ((512, 128), (1024, 256)):
-        win = torch.hann_window(n_fft, device=pred.device, dtype=torch.float32)
-        sp = torch.stft(pred.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
-        st = torch.stft(target.float(), n_fft=n_fft, hop_length=hop, window=win, return_complex=True).abs()
-        loss = loss + F.l1_loss(torch.log(sp.clamp(min=1e-5)), torch.log(st.clamp(min=1e-5)))
-    return loss
+class RealStftMag(nn.Module):
+    # Pure real-valued Conv1d DFT magnitude (zero complex64 ops -> 100% compatible with Google Cloud TPU torch_xla autograd)
+    def __init__(self, n_fft: int, hop_length: int):
+        super().__init__()
+        self.n_fft = n_fft
+        self.hop_length = hop_length
+        bins = n_fft // 2 + 1
+        win = torch.hann_window(n_fft, dtype=torch.float32)
+        n = torch.arange(n_fft, dtype=torch.float32).unsqueeze(0)
+        k = torch.arange(bins, dtype=torch.float32).unsqueeze(1)
+        angles = 2.0 * math.pi * k * n / n_fft
+        self.register_buffer("cos_basis", (torch.cos(angles) * win.unsqueeze(0)).unsqueeze(1))
+        self.register_buffer("sin_basis", (-torch.sin(angles) * win.unsqueeze(0)).unsqueeze(1))
+
+    def forward(self, wav: torch.Tensor) -> torch.Tensor:
+        # wav: [B, L] -> mag: [B, bins, T]
+        x = F.pad(wav.float().unsqueeze(1), (self.n_fft // 2, self.n_fft // 2))
+        re = F.conv1d(x, self.cos_basis, stride=self.hop_length)
+        im = F.conv1d(x, self.sin_basis, stride=self.hop_length)
+        return torch.sqrt(re * re + im * im + 1e-10)
 
 
-def save_safetensors_compat(model: nn.Module, path: Path, metadata: dict):
+class MultiResRealStftLoss(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.stfts = nn.ModuleList([RealStftMag(512, 128), RealStftMag(1024, 256)])
+
+    def forward(self, pred: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+        loss = F.l1_loss(pred.float(), target.float())
+        for stft in self.stfts:
+            sp = stft(pred)
+            st = stft(target)
+            loss = loss + F.l1_loss(torch.log(sp.clamp(min=1e-5)), torch.log(st.clamp(min=1e-5)))
+        return loss
+
+
+def save_safetensors_compat(model: nn.Module, path: Path, metadata: dict) -> Path:
     try:
         from safetensors.torch import save_file
         save_file({k: v.detach().cpu().contiguous() for k, v in model.state_dict().items()}, str(path), metadata=metadata)
+        return path
     except ImportError:
-        torch.save({"state_dict": model.state_dict(), "metadata": metadata}, str(path.with_suffix(".pt")))
+        pt_path = path.with_suffix(".pt")
+        print("[VocalForge Warning] Python package 'safetensors' is not installed; falling back to PyTorch .pt (install 'safetensors' for Vocal Forge packaging).")
+        torch.save({"state_dict": model.state_dict(), "metadata": metadata}, str(pt_path))
+        return pt_path
 
 
 def main():
@@ -446,7 +485,10 @@ def main():
     ap.add_argument("--steps", type=int, default=1000)
     ap.add_argument("--vocoder-steps", type=int, default=600)
     ap.add_argument("--batch-size", type=int, default=8)
+    ap.add_argument("--max-frames", type=int, default=512, help="Static frame ceiling (fixed shape on TPU prevents XLA recompilation)")
+    ap.add_argument("--max-tokens", type=int, default=256, help="Static token ceiling (fixed shape on TPU prevents XLA recompilation)")
     ap.add_argument("--lr", type=float, default=CFG["lr"])
+    ap.add_argument("--base-checkpoint", default="", help="Optional pretrained .safetensors/.pt base weights (recommended for SingingTimbreLora)")
     ap.add_argument("--tpu", action="store_true", help="Enable Google Cloud TPU via torch_xla")
     ap.add_argument("--dry-run", action="store_true", help="Instantiate models and report parameters without training")
     args = ap.parse_args()
@@ -469,20 +511,46 @@ def main():
         print(f"[VocalForge Kernel] device={device} arch={CFG['architecture']} dit={total:,} (trainable={trainable:,}) vocoder={voc_p:,}")
         return
 
-    ds = VocalManifestDataset(args.data)
+    ds = VocalManifestDataset(args.data, max_frames=args.max_frames)
+    if len(ds) == 0:
+        raise ValueError(f"Dataset manifest in '{args.data}' contains 0 utterances.")
     out_dir = Path(args.out)
     out_dir.mkdir(parents=True, exist_ok=True)
-    meta = {"engine": "VocalForge", "architecture": CFG["architecture"], "sample_rate": str(CFG["sample_rate"]), "speakers": ",".join(ds.speakers.keys())}
+    meta = {
+        "engine": "VocalForge",
+        "architecture": CFG["architecture"],
+        "sample_rate": str(CFG["sample_rate"]),
+        "mel_bins": str(CFG["mel_bins"]),
+        "hop_length": str(CFG["hop_length"]),
+        "speakers": ",".join(ds.speakers.keys()),
+    }
 
     if args.phase in ("acoustic", "all"):
-        loader = DataLoader(ds, batch_size=min(args.batch_size, len(ds)), shuffle=True, collate_fn=collate_vocal_batch)
+        eff_batch = min(args.batch_size, len(ds))
+        # On Cloud TPU, pad every batch to fixed (max_frames, max_tokens) and drop partial tail batches so XLA compiles once
+        collate_fn = make_collate_fn(args.max_frames if args.tpu else 0, args.max_tokens if args.tpu else 0)
+        drop_last = bool(args.tpu and len(ds) >= eff_batch)
+        loader = DataLoader(ds, batch_size=eff_batch, shuffle=True, drop_last=drop_last, collate_fn=collate_fn)
         model = HavenVocalFlow(num_speakers=max(64, len(ds.speakers))).to(device)
+        if args.base_checkpoint:
+            bc = Path(args.base_checkpoint)
+            if bc.suffix.lower() == ".safetensors":
+                from safetensors.torch import load_file
+                sd = load_file(str(bc))
+            else:
+                sd = torch.load(str(bc), map_location="cpu", weights_only=True)
+                if isinstance(sd, dict) and "state_dict" in sd:
+                    sd = sd["state_dict"]
+            missing, unexpected = model.load_state_dict(sd, strict=False)
+            print(f"[VocalForge Acoustic DiT] Loaded base checkpoint {bc} (missing={len(missing)}, unexpected={len(unexpected)})")
+        elif CFG["use_lora"]:
+            print("[VocalForge Warning] SingingTimbreLora initialized without --base-checkpoint; base weights are random.")
         ema_model = copy.deepcopy(model).eval()
 
         trainable_params = [p for p in model.parameters() if p.requires_grad]
         opt = torch.optim.AdamW(trainable_params, lr=args.lr, weight_decay=1e-4)
 
-        print(f"[VocalForge Acoustic DiT] device={device} utterances={len(ds)} speakers={len(ds.speakers)} steps={args.steps}")
+        print(f"[VocalForge Acoustic DiT] device={device} utterances={len(ds)} speakers={len(ds.speakers)} steps={args.steps} static_tpu={args.tpu}")
         step = 0
         t0 = time.time()
         while step < args.steps:
@@ -492,7 +560,7 @@ def main():
                 x0 = torch.randn_like(mels)
                 t = torch.rand(mels.size(0), device=device) * 0.96 + 0.02
                 t_b = t.view(-1, 1, 1)
-                xt = (1.0 - t_b) * x0 + t_b * mels
+                xt = ((1.0 - t_b) * x0 + t_b * mels) * mel_mask.unsqueeze(-1)
                 target_v = mels - x0
 
                 opt.zero_grad(set_to_none=True)
@@ -503,7 +571,7 @@ def main():
                 else:
                     amp_ctx = contextlib.nullcontext()
                 with amp_ctx:
-                    pred_v = model(xt, t, toks, spks, f0s)
+                    pred_v = model(xt, t, toks, spks, f0s, mel_mask=mel_mask)
                     sq_err = ((pred_v - target_v) ** 2).mean(dim=-1) * mel_mask
                     loss = sq_err.sum() / mel_mask.sum().clamp(min=1.0)
 
@@ -525,15 +593,15 @@ def main():
                 if step >= args.steps:
                     break
 
-        out_path = out_dir / "haven_vocal_dit.safetensors"
-        save_safetensors_compat(ema_model, out_path, meta)
+        out_path = save_safetensors_compat(ema_model, out_dir / "haven_vocal_dit.safetensors", meta)
         print(f"[VocalForge Kernel] Saved Acoustic Flow DiT EMA -> {out_path}")
 
     if args.phase in ("vocoder", "all"):
         voc = HavenNeuralVocoder(CFG["mel_bins"]).to(device)
         vopt = torch.optim.AdamW(voc.parameters(), lr=2e-4, betas=(0.8, 0.99))
+        stft_loss_fn = MultiResRealStftLoss().to(device)
+        mel_stft = RealStftMag(CFG["fft_size"], CFG["hop_length"]).to(device)
         mel_bank = ds.mel_bank.to(device)
-        hann = ds.hann.to(device)
         seg_frames = 32
         seg_samples = seg_frames * CFG["hop_length"]
         print(f"[VocalForge Neural Vocoder] device={device} steps={args.vocoder_steps} seg_samples={seg_samples}")
@@ -550,12 +618,13 @@ def main():
                     w = w[off : off + seg_samples]
                 wavs.append(w)
             batch_wav = torch.stack(wavs, dim=0).to(device)
-            stft = torch.stft(batch_wav, n_fft=CFG["fft_size"], hop_length=CFG["hop_length"], window=hann, return_complex=True, center=True)
-            mel = torch.log(torch.clamp(torch.einsum("mf,bft->bmt", mel_bank, stft.abs()), min=1e-5))[:, :, :seg_frames].transpose(1, 2)
+            with torch.no_grad():
+                mag = mel_stft(batch_wav)
+                mel = torch.log(torch.clamp(torch.einsum("mf,bft->bmt", mel_bank, mag), min=1e-5))[:, :, :seg_frames].transpose(1, 2)
             vopt.zero_grad(set_to_none=True)
             pred_wav = voc(mel)
             min_len = min(pred_wav.size(1), batch_wav.size(1))
-            vloss = multi_res_stft_loss(pred_wav[:, :min_len], batch_wav[:, :min_len])
+            vloss = stft_loss_fn(pred_wav[:, :min_len], batch_wav[:, :min_len])
             vloss.backward()
             torch.nn.utils.clip_grad_norm_(voc.parameters(), 1.0)
             if xm is not None:
@@ -566,15 +635,23 @@ def main():
             if vstep == 1 or vstep % 50 == 0 or vstep >= args.vocoder_steps:
                 print(f"Vocoder Step {vstep}/{args.vocoder_steps} | StftLoss={vloss.item():.4f} | elapsed={time.time()-t0:.1f}s")
 
-        voc_path = out_dir / "haven_vocal_vocoder.safetensors"
-        save_safetensors_compat(voc, voc_path, meta)
+        voc_path = save_safetensors_compat(voc, out_dir / "haven_vocal_vocoder.safetensors", meta)
         print(f"[VocalForge Kernel] Saved Neural Vocoder -> {voc_path}")
 
 
 if __name__ == "__main__":
     main()
 """;
-        File.WriteAllText(path, script, Encoding.UTF8);
+        // Write clean BOM-less UTF-8 with LF endings so Linux shebang (#!/usr/bin/env python3) & ast.parse work cleanly.
+        File.WriteAllText(path, script.Replace("\r\n", "\n"), Utf8NoBom);
         return path;
     }
+
+    private static string EscapePyString(string raw) =>
+        (raw ?? "")
+            .Replace("\\", "\\\\")
+            .Replace("\"", "\\\"")
+            .Replace("\r", "\\r")
+            .Replace("\n", "\\n")
+            .Replace("\t", "\\t");
 }
