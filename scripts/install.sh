@@ -48,7 +48,7 @@ fi
 if [ "$VERSION" = "latest" ]; then
   VERSION="$(curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)"
   if [ -z "$VERSION" ]; then
-    echo "[Vocal Forge] Could not resolve latest release tag. Pass --version v0.3.0 explicitly." >&2
+    echo "[Vocal Forge] Could not resolve latest release tag. Pass --version v0.3.1 explicitly." >&2
     exit 1
   fi
 fi

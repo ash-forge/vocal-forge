@@ -486,7 +486,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             {
                 ok = true,
                 service = "vocal-forge",
-                version = "0.3.0",
+                version = "0.3.1",
                 target_framework = ".NET 10",
                 simd = ScalarMath.IsHardwareAccelerated,
                 simd_width = ScalarMath.SimdWidth,
@@ -511,7 +511,7 @@ public sealed class VocalForgeApiServer : IAsyncDisposable
             var ckpts = VocalCheckpointInspector.DiscoverCheckpoints(WorkspaceDir, 32);
             return JsonOk(new
             {
-                version = "0.3.0",
+                version = "0.3.1",
                 runtime = Environment.Version.ToString(),
                 cores = Environment.ProcessorCount,
                 os = Environment.OSVersion.ToString(),

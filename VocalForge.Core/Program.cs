@@ -58,7 +58,7 @@ public static class Program
     private static void PrintHelp()
     {
         Console.WriteLine("""
-Vocal Forge (vocal-forge) v0.3.0 — Zero-NuGet .NET 10 From-Scratch Voice Model Creation Studio
+Vocal Forge (vocal-forge) v0.3.1 — Zero-NuGet .NET 10 From-Scratch Voice Model Creation Studio
 Copyright (C) 2026 Daniel Elliott / Barrer Software (AGPLv3 | Commercial)
 
 5-Step Voice Model Creation Workflow:
@@ -99,7 +99,7 @@ Utilities:
     private static int RunDoctor()
     {
         string simd = ScalarMath.IsHardwareAccelerated ? $"SIMD {ScalarMath.SimdWidth}x f32" : "Scalar";
-        Console.WriteLine($"Vocal Forge v0.3.0 | Runtime={Environment.Version} | Cores={Environment.ProcessorCount} | {simd} | Zero-NuGet Native BCL");
+        Console.WriteLine($"Vocal Forge v0.3.1 | Runtime={Environment.Version} | Cores={Environment.ProcessorCount} | {simd} | Zero-NuGet Native BCL");
         var cfg = VocalBlueprint.CreatePreset(VocalModelArchitecture.HavenVoice);
         var est = VocalBlueprint.Estimate(cfg);
         Console.WriteLine($"Default Preset ({est.ArchitectureName}): {est.TotalParameters:N0} params | BF16={est.WeightsBf16Mb:F1} MB | Target={est.RecommendedTargetHardware}");

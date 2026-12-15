@@ -465,7 +465,7 @@
                         </Border>
                         <TextBlock Text="Vocal Forge Studio" FontSize="13.5" FontWeight="Bold" Foreground="#F8FAFC" VerticalAlignment="Center" />
                         <Border Background="#122B42" CornerRadius="9" Padding="7,2" Margin="9,0,0,0" VerticalAlignment="Center">
-                            <TextBlock Text="v0.3.0 · .NET 10 Zero-NuGet" FontSize="10.5" Foreground="#38BDF8" FontFamily="Consolas" />
+                            <TextBlock Text="v0.3.1 · .NET 10 Zero-NuGet" FontSize="10.5" Foreground="#38BDF8" FontFamily="Consolas" />
                         </Border>
                     </StackPanel>
 

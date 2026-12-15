@@ -4,10 +4,10 @@
 ; Vocal Forge Windows Desktop Installer (Inno Setup 6.6+ / 7.x)
 ; Build via:
 ;   pwsh -File installer\build-installer-license.ps1
-;   iscc /DAppVersion=0.3.0 /DStageDir=..\dist\win-x64 /DOutDir=..\dist installer\VocalForge.iss
+;   iscc /DAppVersion=0.3.1 /DStageDir=..\dist\win-x64 /DOutDir=..\dist installer\VocalForge.iss
 
 #ifndef AppVersion
-  #define AppVersion "0.3.0"
+  #define AppVersion "0.3.1"
 #endif
 #ifndef StageDir
   #define StageDir "..\dist\win-x64"

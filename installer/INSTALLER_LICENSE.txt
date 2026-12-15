@@ -1,4 +1,4 @@
-============================================================
+﻿============================================================
 Vocal Forge - MULTI-LICENSING AGREEMENT (3 LICENSES)
 Copyright (C) 2026 Daniel Elliott / Barrer Software.
 SPDX: AGPL-3.0-only OR LicenseRef-VocalForge-Commercial

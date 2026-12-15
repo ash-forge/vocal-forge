@@ -46,7 +46,7 @@ if ($Version -eq "latest") {
   $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/$Repo/releases/latest" -Headers @{ "User-Agent" = "Vocal-Forge-Installer" }
   $Version = $rel.tag_name
   if ([string]::IsNullOrWhiteSpace($Version)) {
-    throw "Could not determine latest release tag. Pass -Version v0.3.0 explicitly."
+    throw "Could not determine latest release tag. Pass -Version v0.3.1 explicitly."
   }
 }
 
