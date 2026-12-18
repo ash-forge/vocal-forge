@@ -39,7 +39,7 @@ Recordings, curated voice datasets, custom voice blend presets, and trained
 voice checkpoints (.vfckpt / .safetensors) produced by Vocal Forge belong
 100% to you under whatever license you choose - even under GNU AGPLv3.
 
-Commercial & Resell Licensing: ssfdre38@gmail.com
+Commercial & Resell Licensing: sales@barrersoftware.com
 Official Repository          : https://github.com/ash-forge/vocal-forge
 
 ============================================================

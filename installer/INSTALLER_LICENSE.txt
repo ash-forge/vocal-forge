@@ -14,7 +14,7 @@ Recordings, curated voice datasets, custom voice blend presets, and trained
 voice checkpoints (.vfckpt / .safetensors) produced by Vocal Forge belong
 100% to you under whatever license you choose - even under GNU AGPLv3.
 
-Commercial & Resell Licensing: ssfdre38@gmail.com
+Commercial & Resell Licensing: sales@barrersoftware.com
 Official Repository          : https://github.com/ash-forge/vocal-forge
 
 ============================================================
@@ -38,7 +38,7 @@ You may choose AGPLv3 or obtain the applicable commercial license depending on h
 ## Commercial License Inquiry
 
 - **Copyright Holder:** Daniel Elliott (Barrer Software)
-- **Email:** `ssfdre38@gmail.com` (Subject: `Vocal Forge Commercial License Inquiry`)
+- **Email:** `sales@barrersoftware.com` (Subject: `Vocal Forge Commercial License Inquiry`)
 - **Repository:** https://github.com/ash-forge/vocal-forge
 
 End users who run Vocal Forge to curate audio datasets, train custom voice/TTS models, or synthesize audio own their resulting datasets, transcripts, trained weights, and synthesized audio 100%.
@@ -54,7 +54,7 @@ SECTION 2 - RESELL, MARKETPLACE & OEM COMMERCIAL LICENSE
 
 This document governs commercial redistribution, repackaging, marketplace monetization, white-labeling, and OEM bundling of Vocal Forge (`vocal-forge`, `VocalForge.Core`, and `VocalForge.Launcher`).
 
-Any third party intending to resell, repackage, monetize via closed APIs/skill stores, white-label, or commercially bundle Vocal Forge to external buyers without full GNU AGPLv3 Section 13 source disclosure must obtain a signed Resell Commercial License from Daniel Elliott (Barrer Software, `ssfdre38@gmail.com`).
+Any third party intending to resell, repackage, monetize via closed APIs/skill stores, white-label, or commercially bundle Vocal Forge to external buyers without full GNU AGPLv3 Section 13 source disclosure must obtain a signed Resell Commercial License from Daniel Elliott (Barrer Software, `sales@barrersoftware.com`).
 
 ============================================================
 SECTION 3 - GNU AFFERO GENERAL PUBLIC LICENSE v3.0 (VERBATIM)

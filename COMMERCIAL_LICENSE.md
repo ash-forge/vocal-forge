@@ -15,7 +15,7 @@ You may choose AGPLv3 or obtain the applicable commercial license depending on h
 ## Commercial License Inquiry
 
 - **Copyright Holder:** Daniel Elliott (Barrer Software)
-- **Email:** `ssfdre38@gmail.com` (Subject: `Vocal Forge Commercial License Inquiry`)
+- **Email:** `sales@barrersoftware.com` (Subject: `Vocal Forge Commercial License Inquiry`)
 - **Repository:** https://github.com/ash-forge/vocal-forge
 
 End users who run Vocal Forge to curate audio datasets, train custom voice/TTS models, or synthesize audio own their resulting datasets, transcripts, trained weights, and synthesized audio 100%.
